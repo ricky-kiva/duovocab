@@ -7,12 +7,70 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <main id="app">
-      <div id="global-loading" hidden></div>
-      <section id="tab-home"></section>
-      <section id="tab-spreadsheet" hidden></section>
-      <section id="tab-settings" hidden></section>
-    </main>
+    <div id="app" class="popup-shell">
+      <header class="shell-header">
+        <div class="brand-lockup">
+          <span class="brand-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <rect x="2" y="3" width="20" height="18" rx="6" fill="#58cc02" />
+              <circle cx="8.75" cy="11" r="2.75" fill="#ffffff" />
+              <circle cx="15.25" cy="11" r="2.75" fill="#ffffff" />
+              <circle cx="9.1" cy="11.2" r="1.2" fill="#042c60" />
+              <circle cx="14.9" cy="11.2" r="1.2" fill="#042c60" />
+              <path d="M10.5 14.5L12 16.5L13.5 14.5H10.5Z" fill="#ffc800" />
+            </svg>
+          </span>
+          <h1 class="brand-wordmark">
+            <span class="brand-duo">Duo</span><span class="brand-vocab">vocab</span>
+          </h1>
+        </div>
+
+        <div id="global-loading" class="global-loading is-hidden" role="status" aria-live="polite" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="global-loading-label" class="global-loading-label">Loading...</span>
+        </div>
+      </header>
+
+      <nav class="tab-nav" role="tablist" aria-label="Duovocab navigation">
+        <button
+          id="tab-home"
+          class="tab-btn is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="tab-panel"
+        >
+          Home
+        </button>
+        <button
+          id="tab-spreadsheet"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="tab-panel"
+          hidden
+        >
+          Spreadsheet
+        </button>
+        <button
+          id="tab-settings"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="tab-panel"
+        >
+          Settings
+        </button>
+      </nav>
+
+      <div id="global-error" class="banner banner-error is-hidden" role="alert" hidden></div>
+
+      <main class="shell-main">
+        <section id="tab-panel" class="tab-panel" role="tabpanel" aria-labelledby="tab-home"></section>
+      </main>
+    </div>
     <script type="module" src="./popup.ts"></script>
   </body>
 </html>
