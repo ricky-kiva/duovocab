@@ -781,4 +781,119 @@ describe('HomeController & HomeView', () => {
     );
     view.unmount();
   });
+
+  it('prevents pre-init() flash in HomeView and clears stale syncStatusMessage, warnings, and ankiStatusMessage on init() revisit', async () => {
+    let resolveAuth!: (res: DuolingoAuthResponse) => void;
+    const deferredAuth = new Promise<DuolingoAuthResponse>((resolve) => {
+      resolveAuth = resolve;
+    });
+
+    const h = await createTestHarness({
+      settings: { hideHomeConnections: true },
+      syncResult: {
+        addedCount: 1,
+        updatedCount: 0,
+        unchangedCount: 0,
+        duolingoNewWordsCount: 1,
+        sheetSynced: false,
+        ankiSynced: true,
+        warnings: ['Sample sync warning'],
+      },
+      connections: {
+        ankiConnectConnected: true,
+      },
+    });
+    h.sendBackgroundMock.mockImplementationOnce(async () => deferredAuth);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const view = createHomeView(h.ctx, h.controllerOpts);
+    view.mount(container);
+
+    // Before init() resolves, initialized is false and default sections must stay hidden (no flash)
+    expect(view.controller.getState().initialized).toBe(false);
+    expect((container.querySelector('#home-connections') as HTMLElement).hidden).toBe(true);
+    expect((container.querySelector('#export-buttons') as HTMLElement).closest('section')?.hidden).toBe(
+      true,
+    );
+
+    resolveAuth({
+      authenticated: true,
+      userId: 'user-1',
+      courses: [KOREAN_COURSE],
+    });
+    await flushMicrotasks();
+
+    expect(view.controller.getState().initialized).toBe(true);
+    expect((container.querySelector('#home-connections') as HTMLElement).hidden).toBe(true);
+
+    // Populate syncStatusMessage, warnings, and ankiStatusMessage, then revisit via init()
+    await view.controller.sync();
+    expect(view.controller.getState().syncStatusMessage).toContain('Anki: 1 added');
+    expect(view.controller.getState().warnings).toEqual(['Sample sync warning']);
+
+    vi.mocked(h.ankiRepo.checkConnection).mockResolvedValueOnce(null);
+    await view.controller.checkAnki();
+    expect(view.controller.getState().ankiStatusMessage).toContain('2055492159');
+
+    await view.controller.init();
+    expect(view.controller.getState().syncStatusMessage).toBeUndefined();
+    expect(view.controller.getState().warnings).toEqual([]);
+    expect(view.controller.getState().ankiStatusMessage).toBeUndefined();
+
+    view.unmount();
+  });
+
+  it('checkAnki() avoids duplicating full setup guide into onLoadingChange when #anki-guide renders ankiStatusMessage', async () => {
+    const hVisible = await createTestHarness({
+      ankiVersion: null,
+      settings: { hideHomeConnections: false },
+    });
+    const ctrlVisible = new HomeController(hVisible.ctx, hVisible.controllerOpts);
+    await ctrlVisible.init();
+    await ctrlVisible.checkAnki();
+
+    expect(ctrlVisible.getState().ankiStatusMessage).toContain('2055492159');
+    expect(hVisible.loadingHistory.at(-1)).toEqual({
+      loading: false,
+      error: '',
+    });
+
+    const hHidden = await createTestHarness({
+      ankiVersion: null,
+      settings: { hideHomeConnections: true },
+    });
+    const ctrlHidden = new HomeController(hHidden.ctx, hHidden.controllerOpts);
+    await ctrlHidden.init();
+    await ctrlHidden.checkAnki();
+
+    expect(hHidden.loadingHistory.at(-1)?.loading).toBe(false);
+    expect(hHidden.loadingHistory.at(-1)?.error).toContain('2055492159');
+  });
+
+  it('exportFormat() persists ensureDuovocabSpreadsheet metadata when googleSpreadsheetId was missing', async () => {
+    const h = await createTestHarness({
+      connections: {
+        googleSheetsConnected: true,
+        googleAccessToken: 'tok-ok',
+        googleTokenExpiresAt: 5_000_000,
+        googleSpreadsheetId: undefined,
+        googleSpreadsheetUrl: undefined,
+        googleSheetTabs: undefined,
+      },
+      now: () => 1_000_000,
+    });
+    const ctrl = new HomeController(h.ctx, h.controllerOpts);
+    await ctrl.init();
+
+    const res = await ctrl.exportFormat('csv');
+    expect(res).not.toBeNull();
+    expect(h.sheetsRepo.ensureDuovocabSpreadsheet).toHaveBeenCalledWith('tok-ok', 'en->ko');
+
+    const savedConn = await h.storageRepo.getConnectionState();
+    expect(savedConn.googleSpreadsheetId).toBe('sheet-id-1');
+    expect(savedConn.googleSpreadsheetUrl).toBe('https://docs.google.com/spreadsheets/d/sheet-id-1');
+    expect(savedConn.googleSheetTabs).toEqual({ 'en->ko': 77 });
+    expect(h.connectionChanges.at(-1)?.googleSpreadsheetId).toBe('sheet-id-1');
+  });
 });

@@ -201,7 +201,8 @@ body {
 .btn-danger:focus-visible,
 .language-chip:focus-visible,
 .text-input:focus-visible,
-.select-input:focus-visible {
+.select-input:focus-visible,
+.spreadsheet-cell-input:focus-visible {
   outline: 2px solid var(--color-macaw);
   outline-offset: 2px;
 }
@@ -639,6 +640,9 @@ body {
 .spreadsheet-cell-input:focus {
   border-color: var(--color-macaw);
   background-color: var(--color-canvas);
+}
+
+.spreadsheet-cell-input:focus:not(:focus-visible) {
   outline: none;
 }
 

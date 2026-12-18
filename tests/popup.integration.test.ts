@@ -371,4 +371,129 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(document.getElementById('language-chooser')?.hidden).toBe(false);
     });
   });
+
+  it('supports arrow-key, Home, and End tab navigation, sets tabindex="0" on #tab-panel, updates #global-loading, and clears stale messages on revisit', async () => {
+    loadPopupHtmlIntoDocument(document);
+    const tabPanel = document.getElementById('tab-panel') as HTMLElement;
+    expect(tabPanel.getAttribute('tabindex')).toBe('0');
+
+    const harness = createHarness();
+    vi.spyOn(harness.syncService, 'sync').mockResolvedValueOnce({
+      addedCount: 1,
+      updatedCount: 0,
+      unchangedCount: 0,
+      duolingoNewWordsCount: 1,
+      sheetSynced: true,
+      ankiSynced: false,
+      warnings: ['Check custom tag formatting.'],
+    });
+
+    activeShell = await initPopupShell(document, {
+      storageRepo: harness.storageRepo,
+      duolingoRepo: harness.duolingoRepo,
+      sheetsRepo: harness.sheetsRepo,
+      ankiRepo: harness.ankiRepo,
+      syncService: harness.syncService,
+      sendBackgroundMessage: harness.sendBackgroundMessage,
+    });
+
+    const tabHome = document.getElementById('tab-home') as HTMLButtonElement;
+    const tabSpreadsheet = document.getElementById('tab-spreadsheet') as HTMLButtonElement;
+    const tabSettings = document.getElementById('tab-settings') as HTMLButtonElement;
+    const globalLoading = document.getElementById('global-loading') as HTMLElement;
+    const globalLoadingLabel = document.getElementById('global-loading-label') as HTMLElement;
+
+    // #global-loading reflects onLoadingChange transitions
+    activeShell.context.onLoadingChange({ loading: true, label: 'Syncing vocabulary...' });
+    expect(globalLoading.hidden).toBe(false);
+    expect(globalLoadingLabel.textContent).toBe('Syncing vocabulary...');
+    activeShell.context.onLoadingChange({ loading: false, error: '' });
+    expect(globalLoading.hidden).toBe(true);
+
+    await vi.waitFor(() => {
+      expect(document.getElementById('language-chooser')?.hidden).toBe(false);
+    });
+
+    // Disconnected: ArrowRight skips hidden #tab-spreadsheet and focuses #tab-settings
+    tabHome.focus();
+    tabHome.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(activeShell.getActiveTab()).toBe('settings');
+    expect(document.activeElement).toBe(tabSettings);
+    expect(tabPanel.getAttribute('aria-labelledby')).toBe('tab-settings');
+
+    // ArrowLeft returns to #tab-home
+    tabSettings.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(activeShell.getActiveTab()).toBe('home');
+    expect(document.activeElement).toBe(tabHome);
+
+    // Connect Google Sheets -> ArrowRight includes #tab-spreadsheet
+    const connectedState: ConnectionState = {
+      googleSheetsConnected: true,
+      googleAccessToken: 'tok-nav',
+      googleTokenExpiresAt: Date.now() + 3_600_000,
+      googleSpreadsheetId: 'sheet-1',
+      googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+      ankiConnectConnected: false,
+      ankiConnectUrl: 'http://127.0.0.1:8765',
+    };
+    await harness.storageRepo.saveConnectionState(connectedState);
+    await activeShell.context.onConnectionsChanged(connectedState);
+    expect(tabSpreadsheet.hidden).toBe(false);
+
+    // Trigger sync on Home so syncStatusMessage and warnings appear
+    const syncBtn = document.getElementById('btn-sync') as HTMLButtonElement;
+    syncBtn.click();
+    await vi.waitFor(() => {
+      expect(document.getElementById('home-sync-section')?.textContent).toContain('Google Sheets updated');
+      expect(document.getElementById('home-sync-section')?.textContent).toContain(
+        'Check custom tag formatting.',
+      );
+    });
+
+    // Keyboard navigation Home -> Spreadsheet -> Settings -> Home -> End
+    tabHome.focus();
+    tabHome.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(activeShell.getActiveTab()).toBe('spreadsheet');
+    expect(document.activeElement).toBe(tabSpreadsheet);
+
+    tabSpreadsheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(activeShell.getActiveTab()).toBe('settings');
+    expect(document.activeElement).toBe(tabSettings);
+
+    // Set a statusMessage in Settings (via Connect Anki), then revisit Home and Settings
+    await vi.waitFor(() => {
+      expect(document.getElementById('chk-hide-home-connections')).not.toBeNull();
+    });
+    const chkHideHome = document.getElementById('chk-hide-home-connections') as HTMLInputElement;
+    chkHideHome.checked = true;
+    chkHideHome.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => {
+      expect(document.getElementById('btn-settings-connect-anki')).not.toBeNull();
+    });
+    (document.getElementById('btn-settings-connect-anki') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      const banner = document.getElementById('settings-status-banner');
+      expect(banner?.hidden).toBe(false);
+      expect(banner?.textContent).toContain('Connected to AnkiConnect');
+    });
+
+    // Revisit Home via Home key -> stale syncStatusMessage & warnings cleared
+    tabSettings.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(activeShell.getActiveTab()).toBe('home');
+    expect(document.activeElement).toBe(tabHome);
+
+    await vi.waitFor(() => {
+      const syncSection = document.getElementById('home-sync-section');
+      expect(syncSection?.textContent).not.toContain('Google Sheets updated');
+      expect(syncSection?.textContent).not.toContain('Check custom tag formatting.');
+    });
+
+    // Revisit Settings -> stale statusMessage cleared
+    tabSettings.click();
+    await vi.waitFor(() => {
+      const banner = document.getElementById('settings-status-banner');
+      expect(banner?.hidden).toBe(true);
+      expect(banner?.textContent).toBe('');
+    });
+  });
 });

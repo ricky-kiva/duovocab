@@ -5,6 +5,7 @@ import {
   type SpreadsheetState,
 } from '../../controllers/spreadsheet.controller';
 import type { ControllerContext, TabView } from '../../controllers/types';
+import type { VocabEntry } from '../../models/vocab';
 import type { RangeKind } from '../../services/spreadsheet.service';
 
 export interface SpreadsheetViewDeps extends SpreadsheetControllerDeps {
@@ -47,6 +48,10 @@ export class SpreadsheetView implements TabView {
   private tableEl: HTMLTableElement | null = null;
   private theadRowEl: HTMLTableRowElement | null = null;
   private tbodyEl: HTMLTableSectionElement | null = null;
+  private lastTableEntries: readonly VocabEntry[] | null = null;
+  private lastDisableRomanization: boolean | null = null;
+  private lastHasLoaded: boolean | null = null;
+  private lastHeaderDisableRomanization: boolean | null = null;
 
   constructor(ctx: ControllerContext, deps: SpreadsheetViewDeps = {}) {
     this.controller = deps.controller ?? new SpreadsheetController(ctx, deps);
@@ -308,11 +313,55 @@ export class SpreadsheetView implements TabView {
       );
     };
 
+    const onTbodyChange = (event: Event): void => {
+      const target = event.target;
+      if (!target || (target as Element).tagName !== 'INPUT') {
+        return;
+      }
+      const input = target as HTMLInputElement;
+      if (!input.classList.contains('spreadsheet-cell-input')) {
+        return;
+      }
+      const tr = input.closest('tr[data-row-index]') as HTMLTableRowElement | null;
+      if (!tr || !tbody.contains(tr)) {
+        return;
+      }
+      const rowIndex = Number(tr.dataset.rowIndex);
+      if (!Number.isInteger(rowIndex) || rowIndex < 0) {
+        return;
+      }
+      const entry = this.controller.getState().entries[rowIndex];
+      if (!entry) {
+        return;
+      }
+
+      const field = input.dataset.field;
+      if (field === 'word') {
+        if (input.value.trim() !== entry.word) {
+          void this.controller.updateRow(rowIndex, { word: input.value });
+        }
+      } else if (field === 'translation') {
+        if (input.value.trim() !== entry.translation) {
+          void this.controller.updateRow(rowIndex, { translation: input.value });
+        }
+      } else if (field === 'romanization') {
+        if (input.value.trim() !== entry.romanization) {
+          void this.controller.updateRow(rowIndex, { romanization: input.value });
+        }
+      } else if (field === 'tags') {
+        const nextTags = parseTagList(input.value);
+        if (nextTags.join(',') !== entry.tags.join(',')) {
+          void this.controller.updateRow(rowIndex, { tags: nextTags });
+        }
+      }
+    };
+
     sanitizeBtn.addEventListener('click', onSanitizeClick);
     fillRomBtn.addEventListener('click', onFillRomClick);
     downloadTemplateBtn.addEventListener('click', onDownloadTemplateClick);
     importInput.addEventListener('change', onImportChange);
     bulkForm.addEventListener('submit', onBulkSubmit);
+    tbody.addEventListener('change', onTbodyChange);
 
     this.cleanups = [
       () => sanitizeBtn.removeEventListener('click', onSanitizeClick),
@@ -320,6 +369,7 @@ export class SpreadsheetView implements TabView {
       () => downloadTemplateBtn.removeEventListener('click', onDownloadTemplateClick),
       () => importInput.removeEventListener('change', onImportChange),
       () => bulkForm.removeEventListener('submit', onBulkSubmit),
+      () => tbody.removeEventListener('change', onTbodyChange),
     ];
 
     this.unsubscribe = this.controller.subscribe((nextState) => {
@@ -363,6 +413,10 @@ export class SpreadsheetView implements TabView {
     this.tableEl = null;
     this.theadRowEl = null;
     this.tbodyEl = null;
+    this.lastTableEntries = null;
+    this.lastDisableRomanization = null;
+    this.lastHasLoaded = null;
+    this.lastHeaderDisableRomanization = null;
   }
 
   private render(state: SpreadsheetState): void {
@@ -431,8 +485,128 @@ export class SpreadsheetView implements TabView {
     this.renderTable(doc, state);
   }
 
+  private createRowElement(
+    doc: Document,
+    idx: number,
+    entry: VocabEntry,
+    showRomanization: boolean,
+  ): HTMLTableRowElement {
+    const tr = doc.createElement('tr');
+    tr.dataset.rowIndex = String(idx);
+
+    const indexTd = doc.createElement('td');
+    indexTd.textContent = String(idx + 1);
+    tr.appendChild(indexTd);
+
+    const wordTd = doc.createElement('td');
+    const wordInput = doc.createElement('input');
+    wordInput.type = 'text';
+    wordInput.className = 'spreadsheet-cell-input';
+    wordInput.dataset.field = 'word';
+    wordInput.value = entry.word;
+    wordInput.setAttribute('aria-label', `Row ${idx + 1} Word`);
+    wordTd.appendChild(wordInput);
+    tr.appendChild(wordTd);
+
+    const translationTd = doc.createElement('td');
+    const translationInput = doc.createElement('input');
+    translationInput.type = 'text';
+    translationInput.className = 'spreadsheet-cell-input';
+    translationInput.dataset.field = 'translation';
+    translationInput.value = entry.translation;
+    translationInput.setAttribute('aria-label', `Row ${idx + 1} Translation`);
+    translationTd.appendChild(translationInput);
+    tr.appendChild(translationTd);
+
+    if (showRomanization) {
+      const romTd = doc.createElement('td');
+      const romInput = doc.createElement('input');
+      romInput.type = 'text';
+      romInput.className = 'spreadsheet-cell-input';
+      romInput.dataset.field = 'romanization';
+      romInput.value = entry.romanization;
+      romInput.setAttribute('aria-label', `Row ${idx + 1} Romanization`);
+      romTd.appendChild(romInput);
+      tr.appendChild(romTd);
+    }
+
+    const tagsTd = doc.createElement('td');
+    if (entry.tags.includes('duo')) {
+      const duoBadge = doc.createElement('strong');
+      duoBadge.className = 'badge badge-gold';
+      duoBadge.textContent = 'duo';
+      tagsTd.appendChild(duoBadge);
+    }
+    const tagsInput = doc.createElement('input');
+    tagsInput.type = 'text';
+    tagsInput.className = 'spreadsheet-cell-input';
+    tagsInput.dataset.field = 'tags';
+    tagsInput.value = entry.tags.join(', ');
+    tagsInput.setAttribute('aria-label', `Row ${idx + 1} Tags`);
+    tagsTd.appendChild(tagsInput);
+    tr.appendChild(tagsTd);
+
+    return tr;
+  }
+
+  private syncRowElement(
+    doc: Document,
+    tr: HTMLTableRowElement,
+    idx: number,
+    entry: VocabEntry,
+    showRomanization: boolean,
+  ): void {
+    tr.dataset.rowIndex = String(idx);
+    const indexTd = tr.children[0] as HTMLTableCellElement | undefined;
+    if (indexTd) {
+      indexTd.textContent = String(idx + 1);
+    }
+
+    const activeEl = doc.activeElement;
+    const syncField = (field: string, value: string, label: string): void => {
+      const input = tr.querySelector(`input[data-field="${field}"]`) as HTMLInputElement | null;
+      if (!input) {
+        return;
+      }
+      input.setAttribute('aria-label', label);
+      if (activeEl !== input && input.value !== value) {
+        input.value = value;
+      }
+    };
+
+    syncField('word', entry.word, `Row ${idx + 1} Word`);
+    syncField('translation', entry.translation, `Row ${idx + 1} Translation`);
+    if (showRomanization) {
+      syncField('romanization', entry.romanization, `Row ${idx + 1} Romanization`);
+    }
+    syncField('tags', entry.tags.join(', '), `Row ${idx + 1} Tags`);
+
+    const tagsInput = tr.querySelector('input[data-field="tags"]') as HTMLInputElement | null;
+    const tagsTd = tagsInput?.parentElement;
+    if (tagsTd && tagsInput) {
+      const existingBadge = tagsTd.querySelector('strong.badge-gold');
+      const hasDuo = entry.tags.includes('duo');
+      if (hasDuo && !existingBadge) {
+        const duoBadge = doc.createElement('strong');
+        duoBadge.className = 'badge badge-gold';
+        duoBadge.textContent = 'duo';
+        tagsTd.insertBefore(duoBadge, tagsInput);
+      } else if (!hasDuo && existingBadge) {
+        existingBadge.remove();
+      }
+    }
+  }
+
   private renderTable(doc: Document, state: SpreadsheetState): void {
     if (!this.theadRowEl || !this.tbodyEl) {
+      return;
+    }
+
+    if (
+      this.lastTableEntries === state.entries &&
+      this.lastDisableRomanization === state.disableRomanization &&
+      this.lastHasLoaded === state.hasLoaded
+    ) {
       return;
     }
 
@@ -441,16 +615,18 @@ export class SpreadsheetView implements TabView {
       ? ['#', 'Word', 'Translation', 'Romanization', 'Tags']
       : ['#', 'Word', 'Translation', 'Tags'];
 
-    const headerFrag = doc.createDocumentFragment();
-    for (const title of headers) {
-      const th = doc.createElement('th');
-      th.scope = 'col';
-      th.textContent = title;
-      headerFrag.appendChild(th);
+    if (this.lastHeaderDisableRomanization !== state.disableRomanization) {
+      const headerFrag = doc.createDocumentFragment();
+      for (const title of headers) {
+        const th = doc.createElement('th');
+        th.scope = 'col';
+        th.textContent = title;
+        headerFrag.appendChild(th);
+      }
+      this.theadRowEl.replaceChildren(headerFrag);
+      this.lastHeaderDisableRomanization = state.disableRomanization;
     }
-    this.theadRowEl.replaceChildren(headerFrag);
 
-    const bodyFrag = doc.createDocumentFragment();
     if (state.entries.length === 0) {
       const emptyRow = doc.createElement('tr');
       const emptyCell = doc.createElement('td');
@@ -460,93 +636,39 @@ export class SpreadsheetView implements TabView {
         ? 'No vocabulary entries in this course tab yet.'
         : 'Loading...';
       emptyRow.appendChild(emptyCell);
-      bodyFrag.appendChild(emptyRow);
-      this.tbodyEl.replaceChildren(bodyFrag);
-      return;
-    }
+      this.tbodyEl.replaceChildren(emptyRow);
+    } else {
+      const existingRows = Array.from(
+        this.tbodyEl.querySelectorAll('tr[data-row-index]'),
+      ) as HTMLTableRowElement[];
+      const canPatchInPlace =
+        this.lastDisableRomanization === state.disableRomanization && existingRows.length > 0;
 
-    for (let idx = 0; idx < state.entries.length; idx++) {
-      const entry = state.entries[idx]!;
-      const tr = doc.createElement('tr');
-      tr.dataset.rowIndex = String(idx);
-
-      const indexTd = doc.createElement('td');
-      indexTd.textContent = String(idx + 1);
-      tr.appendChild(indexTd);
-
-      const wordTd = doc.createElement('td');
-      const wordInput = doc.createElement('input');
-      wordInput.type = 'text';
-      wordInput.className = 'spreadsheet-cell-input';
-      wordInput.dataset.field = 'word';
-      wordInput.value = entry.word;
-      wordInput.setAttribute('aria-label', `Row ${idx + 1} Word`);
-      wordInput.addEventListener('change', () => {
-        if (wordInput.value.trim() !== entry.word) {
-          void this.controller.updateRow(idx, { word: wordInput.value });
+      if (!canPatchInPlace) {
+        const bodyFrag = doc.createDocumentFragment();
+        for (let idx = 0; idx < state.entries.length; idx++) {
+          bodyFrag.appendChild(this.createRowElement(doc, idx, state.entries[idx]!, showRomanization));
         }
-      });
-      wordTd.appendChild(wordInput);
-      tr.appendChild(wordTd);
-
-      const translationTd = doc.createElement('td');
-      const translationInput = doc.createElement('input');
-      translationInput.type = 'text';
-      translationInput.className = 'spreadsheet-cell-input';
-      translationInput.dataset.field = 'translation';
-      translationInput.value = entry.translation;
-      translationInput.setAttribute('aria-label', `Row ${idx + 1} Translation`);
-      translationInput.addEventListener('change', () => {
-        if (translationInput.value.trim() !== entry.translation) {
-          void this.controller.updateRow(idx, { translation: translationInput.value });
-        }
-      });
-      translationTd.appendChild(translationInput);
-      tr.appendChild(translationTd);
-
-      if (showRomanization) {
-        const romTd = doc.createElement('td');
-        const romInput = doc.createElement('input');
-        romInput.type = 'text';
-        romInput.className = 'spreadsheet-cell-input';
-        romInput.dataset.field = 'romanization';
-        romInput.value = entry.romanization;
-        romInput.setAttribute('aria-label', `Row ${idx + 1} Romanization`);
-        romInput.addEventListener('change', () => {
-          if (romInput.value.trim() !== entry.romanization) {
-            void this.controller.updateRow(idx, { romanization: romInput.value });
+        this.tbodyEl.replaceChildren(bodyFrag);
+      } else {
+        for (let idx = 0; idx < state.entries.length; idx++) {
+          const entry = state.entries[idx]!;
+          const existingTr = existingRows[idx];
+          if (existingTr) {
+            this.syncRowElement(doc, existingTr, idx, entry, showRomanization);
+          } else {
+            this.tbodyEl.appendChild(this.createRowElement(doc, idx, entry, showRomanization));
           }
-        });
-        romTd.appendChild(romInput);
-        tr.appendChild(romTd);
-      }
-
-      const tagsTd = doc.createElement('td');
-      if (entry.tags.includes('duo')) {
-        const duoBadge = doc.createElement('strong');
-        duoBadge.className = 'badge badge-gold';
-        duoBadge.textContent = 'duo';
-        tagsTd.appendChild(duoBadge);
-      }
-      const tagsInput = doc.createElement('input');
-      tagsInput.type = 'text';
-      tagsInput.className = 'spreadsheet-cell-input';
-      tagsInput.dataset.field = 'tags';
-      tagsInput.value = entry.tags.join(', ');
-      tagsInput.setAttribute('aria-label', `Row ${idx + 1} Tags`);
-      tagsInput.addEventListener('change', () => {
-        const nextTags = parseTagList(tagsInput.value);
-        if (nextTags.join(',') !== entry.tags.join(',')) {
-          void this.controller.updateRow(idx, { tags: nextTags });
         }
-      });
-      tagsTd.appendChild(tagsInput);
-      tr.appendChild(tagsTd);
-
-      bodyFrag.appendChild(tr);
+        for (let idx = state.entries.length; idx < existingRows.length; idx++) {
+          existingRows[idx]?.remove();
+        }
+      }
     }
 
-    this.tbodyEl.replaceChildren(bodyFrag);
+    this.lastTableEntries = state.entries;
+    this.lastDisableRomanization = state.disableRomanization;
+    this.lastHasLoaded = state.hasLoaded;
   }
 }
 

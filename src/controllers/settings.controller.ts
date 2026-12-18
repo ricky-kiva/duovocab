@@ -164,6 +164,7 @@ export class SettingsController {
         settings,
         connections,
         redirectUrl: resolveExtensionRedirectUrl(this.deps.getRedirectUrl),
+        statusMessage: undefined,
         errorMessage: undefined,
       };
       this.setState(nextState);
@@ -173,6 +174,32 @@ export class SettingsController {
       const message = err instanceof Error ? err.message : 'Failed to load settings.';
       const nextState: SettingsState = {
         ...this.state,
+        statusMessage: undefined,
+        errorMessage: message,
+      };
+      this.setState(nextState);
+      this.ctx.onLoadingChange({ loading: false, error: message });
+      return nextState;
+    }
+  }
+
+  private async persistSettingsPatch(patch: Partial<AppSettings>): Promise<SettingsState> {
+    try {
+      const updatedSettings = await this.ctx.storageRepo.saveSettings(patch);
+      const nextState: SettingsState = {
+        ...this.state,
+        settings: updatedSettings,
+        statusMessage: undefined,
+        errorMessage: undefined,
+      };
+      this.setState(nextState);
+      this.ctx.onLoadingChange({ loading: false, error: '' });
+      return nextState;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save settings.';
+      const nextState: SettingsState = {
+        ...this.state,
+        statusMessage: undefined,
         errorMessage: message,
       };
       this.setState(nextState);
@@ -202,25 +229,7 @@ export class SettingsController {
         : {}),
     };
 
-    try {
-      const updatedSettings = await this.ctx.storageRepo.saveSettings(normalizedPatch);
-      const nextState: SettingsState = {
-        ...this.state,
-        settings: updatedSettings,
-        errorMessage: undefined,
-      };
-      this.setState(nextState);
-      return nextState;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to save settings.';
-      const nextState: SettingsState = {
-        ...this.state,
-        errorMessage: message,
-      };
-      this.setState(nextState);
-      this.ctx.onLoadingChange({ loading: false, error: message });
-      return nextState;
-    }
+    return this.persistSettingsPatch(normalizedPatch);
   }
 
   async toggleExportVisibility(format: ExportFormat): Promise<SettingsState> {
@@ -229,16 +238,9 @@ export class SettingsController {
       item.format === format ? { ...item, visible: !item.visible } : item,
     );
 
-    const updatedSettings = await this.ctx.storageRepo.saveSettings({
+    return this.persistSettingsPatch({
       exportOptions: updatedOptions,
     });
-    const nextState: SettingsState = {
-      ...this.state,
-      settings: updatedSettings,
-      errorMessage: undefined,
-    };
-    this.setState(nextState);
-    return nextState;
   }
 
   async reorderExport(format: ExportFormat, direction: 'up' | 'down'): Promise<SettingsState> {
@@ -259,16 +261,9 @@ export class SettingsController {
     reordered[index] = swapItem;
     reordered[targetIndex] = movingItem;
 
-    const updatedSettings = await this.ctx.storageRepo.saveSettings({
+    return this.persistSettingsPatch({
       exportOptions: reordered,
     });
-    const nextState: SettingsState = {
-      ...this.state,
-      settings: updatedSettings,
-      errorMessage: undefined,
-    };
-    this.setState(nextState);
-    return nextState;
   }
 
   async connectGoogle(): Promise<SettingsState> {
