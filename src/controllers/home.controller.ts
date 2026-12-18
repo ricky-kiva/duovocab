@@ -204,7 +204,7 @@ export class HomeController {
   }
 
   getPlatformInfo(): PlatformInfo {
-    return detectPlatform(this.userAgent);
+    return this.state.platform;
   }
 
   subscribe(listener: (state: HomeState) => void): () => void {
@@ -259,6 +259,12 @@ export class HomeController {
   }
 
   async init(): Promise<HomeState> {
+    this.setState({
+      initialized: false,
+      syncStatusMessage: undefined,
+      warnings: [],
+      ankiStatusMessage: undefined,
+    });
     this.setLoading(true, 'Checking Duolingo session...');
 
     try {
@@ -290,7 +296,6 @@ export class HomeController {
           activeCourse,
           settings,
           connections,
-          platform: this.getPlatformInfo(),
           error: undefined,
         });
         await this.ctx.onCourseChanged?.(activeCourse);
@@ -307,7 +312,6 @@ export class HomeController {
           activeCourse: null,
           settings,
           connections,
-          platform: this.getPlatformInfo(),
           error: undefined,
         });
         await this.ctx.onCourseChanged?.(null);
@@ -432,20 +436,32 @@ export class HomeController {
       }
 
       const guideError = this.buildAnkiGuideError(connections.ankiConnectUrl);
+      const hideHomeConnections = this.state.settings.hideHomeConnections;
       this.setState({
         connections: updatedConnections,
         showAnkiGuide: true,
         ankiStatusMessage: guideError,
+        error: guideError,
+        loading: false,
       });
-      this.setLoading(false, undefined, guideError);
+      this.ctx.onLoadingChange({
+        loading: false,
+        error: hideHomeConnections ? guideError : '',
+      });
       return false;
     } catch (err) {
       const msg = formatErrorMessage(err, 'Failed to check AnkiConnect.');
+      const hideHomeConnections = this.state.settings.hideHomeConnections;
       this.setState({
         showAnkiGuide: true,
         ankiStatusMessage: msg,
+        error: msg,
+        loading: false,
       });
-      this.setLoading(false, undefined, msg);
+      this.ctx.onLoadingChange({
+        loading: false,
+        error: hideHomeConnections ? msg : '',
+      });
       return false;
     }
   }
@@ -691,6 +707,23 @@ export class HomeController {
               courseKey,
             )
           : await this.ctx.sheetsRepo.ensureDuovocabSpreadsheet(accessToken, courseKey);
+
+        if (
+          connections.googleSpreadsheetId !== meta.spreadsheetId ||
+          connections.googleSpreadsheetUrl !== meta.spreadsheetUrl ||
+          connections.googleSheetTabs?.[courseKey] !== meta.sheetId
+        ) {
+          connections = await this.ctx.storageRepo.saveConnectionState({
+            googleSpreadsheetId: meta.spreadsheetId,
+            googleSpreadsheetUrl: meta.spreadsheetUrl,
+            googleSheetTabs: {
+              ...(connections.googleSheetTabs ?? {}),
+              [courseKey]: meta.sheetId,
+            },
+          });
+          this.setState({ connections });
+          await this.ctx.onConnectionsChanged(connections);
+        }
 
         const cache: CourseSyncCache = await this.ctx.storageRepo.getCourseSyncCache(courseKey);
         const { rows } = await this.ctx.sheetsRepo.readAllRows(

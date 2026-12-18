@@ -4,6 +4,7 @@ import {
   type SettingsState,
 } from '../../controllers/settings.controller';
 import type { ControllerContext, TabView } from '../../controllers/types';
+import type { ExportOptionConfig } from '../../models/settings';
 import type { ExportFormat } from '../../models/vocab';
 
 const FORMAT_LABELS: Readonly<Record<ExportFormat, string>> = {
@@ -18,12 +19,30 @@ function setElementVisible(el: HTMLElement, visible: boolean): void {
   el.classList.toggle('is-hidden', !visible);
 }
 
+function areExportOptionsEqual(
+  a: readonly ExportOptionConfig[] | null,
+  b: readonly ExportOptionConfig[],
+): boolean {
+  if (!a || a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.format !== b[i]!.format || a[i]!.visible !== b[i]!.visible) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export class SettingsView implements TabView {
   private readonly controller: SettingsController;
   private container: HTMLElement | null = null;
   private rootEl: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
+  private cleanups: Array<() => void> = [];
   private mounted = false;
+  private renderedExportOptions: ExportOptionConfig[] | null = null;
+  private renderedConnSignature: string | null = null;
 
   private statusBannerEl: HTMLElement | null = null;
   private chkSimplifyEl: HTMLInputElement | null = null;
@@ -267,33 +286,97 @@ export class SettingsView implements TabView {
     root.appendChild(accountSection);
 
     // Wire events
-    chkSimplify.addEventListener('change', () => {
+    const onSimplifyChange = (): void => {
       void this.controller.updateSetting({ simplifyRomanization: chkSimplify.checked });
-    });
-
-    chkDisable.addEventListener('change', () => {
+    };
+    const onDisableChange = (): void => {
       void this.controller.updateSetting({ disableRomanization: chkDisable.checked });
-    });
-
-    inputDeck.addEventListener('change', () => {
+    };
+    const onDeckChange = (): void => {
       void this.controller.updateSetting({ ankiDeckTitle: inputDeck.value });
-    });
-
-    chkHideHome.addEventListener('change', () => {
+    };
+    const onHideHomeChange = (): void => {
       void this.controller.updateSetting({ hideHomeConnections: chkHideHome.checked });
-    });
-
-    inputClientId.addEventListener('change', () => {
+    };
+    const onClientIdChange = (): void => {
       void this.controller.updateSetting({ googleClientId: inputClientId.value });
-    });
-
-    btnDisconnectGoogle.addEventListener('click', () => {
+    };
+    const onDisconnectGoogleClick = (): void => {
       void this.controller.disconnectGoogle();
-    });
-
-    btnDisconnectAnki.addEventListener('click', () => {
+    };
+    const onDisconnectAnkiClick = (): void => {
       void this.controller.disconnectAnki();
-    });
+    };
+    const onExportListChange = (event: Event): void => {
+      const target = event.target;
+      if (!target || (target as Element).tagName !== 'INPUT') {
+        return;
+      }
+      const input = target as HTMLInputElement;
+      const format = input.dataset.format as ExportFormat | undefined;
+      if (input.type === 'checkbox' && format) {
+        void this.controller.toggleExportVisibility(format);
+      }
+    };
+    const onExportListClick = (event: Event): void => {
+      const target = event.target;
+      if (!target || typeof (target as Element).closest !== 'function') {
+        return;
+      }
+      const button = (target as Element).closest('button[data-action][data-format]') as HTMLButtonElement | null;
+      if (!button || !exportList.contains(button)) {
+        return;
+      }
+      const format = button.dataset.format as ExportFormat | undefined;
+      const action = button.dataset.action;
+      if (!format) {
+        return;
+      }
+      if (action === 'move-up') {
+        void this.controller.reorderExport(format, 'up');
+      } else if (action === 'move-down') {
+        void this.controller.reorderExport(format, 'down');
+      }
+    };
+    const onSettingsConnectionsClick = (event: Event): void => {
+      const target = event.target;
+      if (!target || typeof (target as Element).closest !== 'function') {
+        return;
+      }
+      const button = (target as Element).closest('button') as HTMLButtonElement | null;
+      if (!button || !settingsConnections.contains(button)) {
+        return;
+      }
+      if (button.id === 'btn-settings-connect-google') {
+        void this.controller.connectGoogle();
+      } else if (button.id === 'btn-settings-connect-anki') {
+        void this.controller.connectAnki();
+      }
+    };
+
+    chkSimplify.addEventListener('change', onSimplifyChange);
+    chkDisable.addEventListener('change', onDisableChange);
+    inputDeck.addEventListener('change', onDeckChange);
+    chkHideHome.addEventListener('change', onHideHomeChange);
+    inputClientId.addEventListener('change', onClientIdChange);
+    btnDisconnectGoogle.addEventListener('click', onDisconnectGoogleClick);
+    btnDisconnectAnki.addEventListener('click', onDisconnectAnkiClick);
+    exportList.addEventListener('change', onExportListChange);
+    exportList.addEventListener('click', onExportListClick);
+    settingsConnections.addEventListener('click', onSettingsConnectionsClick);
+
+    this.cleanups = [
+      () => chkSimplify.removeEventListener('change', onSimplifyChange),
+      () => chkDisable.removeEventListener('change', onDisableChange),
+      () => inputDeck.removeEventListener('change', onDeckChange),
+      () => chkHideHome.removeEventListener('change', onHideHomeChange),
+      () => inputClientId.removeEventListener('change', onClientIdChange),
+      () => btnDisconnectGoogle.removeEventListener('click', onDisconnectGoogleClick),
+      () => btnDisconnectAnki.removeEventListener('click', onDisconnectAnkiClick),
+      () => exportList.removeEventListener('change', onExportListChange),
+      () => exportList.removeEventListener('click', onExportListClick),
+      () => settingsConnections.removeEventListener('click', onSettingsConnectionsClick),
+    ];
 
     this.rootEl = root;
     container.appendChild(root);
@@ -312,6 +395,12 @@ export class SettingsView implements TabView {
       this.unsubscribe();
       this.unsubscribe = null;
     }
+    for (const cleanup of this.cleanups) {
+      cleanup();
+    }
+    this.cleanups = [];
+    this.renderedExportOptions = null;
+    this.renderedConnSignature = null;
     if (this.rootEl && this.rootEl.parentNode) {
       this.rootEl.parentNode.removeChild(this.rootEl);
     }
@@ -381,69 +470,123 @@ export class SettingsView implements TabView {
       this.redirectUrlEl.textContent = state.redirectUrl;
     }
 
-    if (this.exportListEl) {
-      this.exportListEl.replaceChildren();
+    if (this.exportListEl && !areExportOptionsEqual(this.renderedExportOptions, state.settings.exportOptions)) {
       const options = state.settings.exportOptions;
+      const activeEl = doc.activeElement;
+      let focusedControl:
+        | { readonly format: string; readonly kind: 'checkbox' | 'move-up' | 'move-down' }
+        | null = null;
+      if (activeEl instanceof HTMLElement && this.exportListEl.contains(activeEl)) {
+        const format = activeEl.dataset.format;
+        const action = activeEl.dataset.action;
+        if (format) {
+          if (action === 'move-up' || action === 'move-down') {
+            focusedControl = { format, kind: action };
+          } else if (activeEl.tagName === 'INPUT') {
+            focusedControl = { format, kind: 'checkbox' };
+          }
+        }
+      }
+
+      const existingItems = new Map<ExportFormat, HTMLLIElement>();
+      for (const child of Array.from(this.exportListEl.children)) {
+        if (child instanceof HTMLLIElement && child.dataset.format) {
+          existingItems.set(child.dataset.format as ExportFormat, child);
+        }
+      }
+
+      const orderChanged =
+        existingItems.size !== options.length ||
+        Array.from(this.exportListEl.children).some(
+          (child, i) => (child as HTMLElement).dataset.format !== options[i]?.format,
+        );
+
       options.forEach((opt, idx) => {
-        const li = doc.createElement('li');
-        li.className = 'export-option-item';
-        li.dataset.format = opt.format;
+        let li = existingItems.get(opt.format);
+        if (!li) {
+          li = doc.createElement('li');
+          li.className = 'export-option-item';
+          li.dataset.format = opt.format;
 
-        const label = doc.createElement('label');
-        label.className = 'toggle-row';
+          const label = doc.createElement('label');
+          label.className = 'toggle-row';
 
-        const chk = doc.createElement('input');
-        chk.type = 'checkbox';
-        chk.className = 'checkbox-input';
-        chk.checked = opt.visible;
-        chk.dataset.format = opt.format;
-        chk.addEventListener('change', () => {
-          void this.controller.toggleExportVisibility(opt.format);
-        });
+          const chk = doc.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'checkbox-input';
+          chk.dataset.format = opt.format;
 
-        const textSpan = doc.createElement('span');
-        textSpan.textContent = FORMAT_LABELS[opt.format];
+          const textSpan = doc.createElement('span');
+          textSpan.textContent = FORMAT_LABELS[opt.format];
 
-        label.appendChild(chk);
-        label.appendChild(textSpan);
-        li.appendChild(label);
+          label.appendChild(chk);
+          label.appendChild(textSpan);
+          li.appendChild(label);
 
-        const controls = doc.createElement('div');
-        controls.className = 'export-option-controls';
+          const controls = doc.createElement('div');
+          controls.className = 'export-option-controls';
 
-        const btnUp = doc.createElement('button');
-        btnUp.type = 'button';
-        btnUp.className = 'btn-secondary btn-sm';
-        btnUp.textContent = 'Up';
-        btnUp.disabled = idx === 0;
-        btnUp.dataset.action = 'move-up';
-        btnUp.dataset.format = opt.format;
-        btnUp.setAttribute('aria-label', `Move ${opt.format.toUpperCase()} up`);
-        btnUp.addEventListener('click', () => {
-          void this.controller.reorderExport(opt.format, 'up');
-        });
+          const btnUp = doc.createElement('button');
+          btnUp.type = 'button';
+          btnUp.className = 'btn-secondary btn-sm';
+          btnUp.textContent = 'Up';
+          btnUp.dataset.action = 'move-up';
+          btnUp.dataset.format = opt.format;
+          btnUp.setAttribute('aria-label', `Move ${opt.format.toUpperCase()} up`);
 
-        const btnDown = doc.createElement('button');
-        btnDown.type = 'button';
-        btnDown.className = 'btn-secondary btn-sm';
-        btnDown.textContent = 'Down';
-        btnDown.disabled = idx === options.length - 1;
-        btnDown.dataset.action = 'move-down';
-        btnDown.dataset.format = opt.format;
-        btnDown.setAttribute('aria-label', `Move ${opt.format.toUpperCase()} down`);
-        btnDown.addEventListener('click', () => {
-          void this.controller.reorderExport(opt.format, 'down');
-        });
+          const btnDown = doc.createElement('button');
+          btnDown.type = 'button';
+          btnDown.className = 'btn-secondary btn-sm';
+          btnDown.textContent = 'Down';
+          btnDown.dataset.action = 'move-down';
+          btnDown.dataset.format = opt.format;
+          btnDown.setAttribute('aria-label', `Move ${opt.format.toUpperCase()} down`);
 
-        controls.appendChild(btnUp);
-        controls.appendChild(btnDown);
-        li.appendChild(controls);
+          controls.appendChild(btnUp);
+          controls.appendChild(btnDown);
+          li.appendChild(controls);
+          this.exportListEl!.appendChild(li);
+        } else if (orderChanged) {
+          this.exportListEl!.appendChild(li);
+        }
 
-        this.exportListEl?.appendChild(li);
+        const chk = li.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+        if (chk) {
+          chk.checked = opt.visible;
+        }
+        const btnUp = li.querySelector('button[data-action="move-up"]') as HTMLButtonElement | null;
+        if (btnUp) {
+          btnUp.disabled = idx === 0;
+        }
+        const btnDown = li.querySelector('button[data-action="move-down"]') as HTMLButtonElement | null;
+        if (btnDown) {
+          btnDown.disabled = idx === options.length - 1;
+        }
       });
+
+      if (focusedControl) {
+        const selector =
+          focusedControl.kind === 'checkbox'
+            ? `input[type="checkbox"][data-format="${focusedControl.format}"]`
+            : `button[data-action="${focusedControl.kind}"][data-format="${focusedControl.format}"]`;
+        let targetEl = this.exportListEl.querySelector(selector) as HTMLElement | null;
+        if (targetEl instanceof HTMLButtonElement && targetEl.disabled) {
+          const fallbackKind = focusedControl.kind === 'move-up' ? 'move-down' : 'move-up';
+          targetEl = this.exportListEl.querySelector(
+            `button[data-action="${fallbackKind}"][data-format="${focusedControl.format}"]`,
+          ) as HTMLElement | null;
+        }
+        if (targetEl && doc.activeElement !== targetEl) {
+          targetEl.focus();
+        }
+      }
+
+      this.renderedExportOptions = options.map((o) => ({ ...o }));
     }
 
-    if (this.settingsConnectionsEl) {
+    const connSignature = `${state.settings.hideHomeConnections}:${state.connections.googleSheetsConnected}:${state.connections.ankiConnectConnected}`;
+    if (this.settingsConnectionsEl && this.renderedConnSignature !== connSignature) {
+      this.renderedConnSignature = connSignature;
       this.settingsConnectionsEl.replaceChildren();
       if (state.settings.hideHomeConnections) {
         setElementVisible(this.settingsConnectionsEl, true);
@@ -457,9 +600,6 @@ export class SettingsView implements TabView {
           btnGoogle.type = 'button';
           btnGoogle.className = 'btn-secondary';
           btnGoogle.textContent = 'Connect Google Sheets';
-          btnGoogle.addEventListener('click', () => {
-            void this.controller.connectGoogle();
-          });
           this.settingsConnectionsEl.appendChild(btnGoogle);
         }
 
@@ -469,9 +609,6 @@ export class SettingsView implements TabView {
           btnAnki.type = 'button';
           btnAnki.className = 'btn-secondary';
           btnAnki.textContent = 'Connect AnkiConnect';
-          btnAnki.addEventListener('click', () => {
-            void this.controller.connectAnki();
-          });
           this.settingsConnectionsEl.appendChild(btnAnki);
         }
 

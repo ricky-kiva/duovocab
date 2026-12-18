@@ -564,6 +564,74 @@ describe('SpreadsheetController', () => {
     expect(clearedConn.googleSpreadsheetId).toBe('sheet-123');
     expect(harness.connectionUpdates.at(-1)?.googleSheetsConnected).toBe(false);
   });
+
+  it('loadRows() clears stale warning and statusMessage, and resets stale entries/hasLoaded if courseKey changed before failing', async () => {
+    const harness = await createTestContext({
+      initialRows: [{ word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' }],
+    });
+    const controller = new SpreadsheetController(harness.ctx);
+    await controller.loadRows();
+
+    // Populate warning and statusMessage via logged-out sanitize
+    await controller.sanitize();
+    expect(controller.getState().warning).toMatch(/logged out/i);
+    expect(controller.getState().statusMessage).toMatch(/Sanitized/i);
+    expect(controller.getState().hasLoaded).toBe(true);
+
+    // Switch active course and fail readAllRows
+    harness.setActiveCourse({
+      id: 'DUOLINGO_ES_EN',
+      title: 'Spanish',
+      fromLanguage: 'en',
+      learningLanguage: 'es',
+    });
+    harness.sheets.repo.readAllRows = async () => {
+      throw new Error('Network error');
+    };
+
+    const nextState = await controller.loadRows();
+    expect(nextState.courseKey).toBe('en->es');
+    expect(nextState.entries).toEqual([]);
+    expect(nextState.hasLoaded).toBe(false);
+    expect(nextState.warning).toBeUndefined();
+    expect(nextState.statusMessage).toBeUndefined();
+    expect(nextState.error).toBe('Network error');
+  });
+
+  it('updateRow() rejects empty word or translation without writing to Google Sheets, and uses googleClientIdFallback', async () => {
+    const nowMs = 1_750_000_000_000;
+    const harness = await createTestContext({
+      initialRows: [{ word: '물', translation: 'water', romanization: 'mul', tags: 'duo' }],
+      connections: {
+        googleAccessToken: 'expired-tok',
+        googleTokenExpiresAt: nowMs - 1000,
+      },
+      sendBackgroundMessage: async (req) => {
+        if (req.type === 'DUOVOCAB_GOOGLE_AUTH') {
+          expect(req.clientId).toBe('fallback-client-id');
+          return {
+            ok: true,
+            accessToken: 'fresh-tok',
+            expiresAt: nowMs + 3_600_000,
+          };
+        }
+        return { ok: false, error: 'unexpected' };
+      },
+    });
+    const controller = new SpreadsheetController(harness.ctx, {
+      now: () => nowMs,
+      googleClientIdFallback: 'fallback-client-id',
+    });
+    await controller.loadRows();
+
+    const emptyWord = await controller.updateRow(0, { word: '   ' });
+    expect(emptyWord.error).toMatch(/word cannot be empty/i);
+    expect(harness.sheets.writeCalls).toHaveLength(0);
+
+    const emptyTranslation = await controller.updateRow(0, { translation: '' });
+    expect(emptyTranslation.error).toMatch(/translation cannot be empty/i);
+    expect(harness.sheets.writeCalls).toHaveLength(0);
+  });
 });
 
 describe('SpreadsheetView DOM', () => {
@@ -623,7 +691,7 @@ describe('SpreadsheetView DOM', () => {
     // Inline editing romanization updates controller + Google Sheet + customRomanizedKeys
     const romInput = firstRow.querySelector('input[data-field="romanization"]') as HTMLInputElement;
     romInput.value = 'custom-sagwa';
-    romInput.dispatchEvent(new Event('change'));
+    romInput.dispatchEvent(new Event('change', { bubbles: true }));
     await vi.waitFor(() => {
       expect(harness.sheets.writeCalls.length).toBeGreaterThanOrEqual(1);
     });
@@ -662,6 +730,74 @@ describe('SpreadsheetView DOM', () => {
 
     view.unmount();
     expect(container.children).toHaveLength(0);
+    container.remove();
+  });
+
+  it('preserves sibling cell DOM node and focus when tabbing from Cell A to Cell B during async updateRow', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' },
+        { word: '물', translation: 'water', romanization: 'mul', tags: 'manual' },
+      ],
+    });
+
+    let resolveWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      resolveWrite = resolve;
+    });
+    harness.sheets.repo.writeSanitizedSheet = async (_token, _meta, rows, options) => {
+      harness.sheets.rows = [...rows];
+      harness.sheets.writeCalls.push({
+        accessToken: _token,
+        meta: _meta,
+        rows: [...rows],
+        includeRomanizationColumn: options.includeRomanizationColumn,
+      });
+      await writeGate;
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const view = createSpreadsheetView(harness.ctx) as SpreadsheetView;
+    view.mount(container);
+    await view.whenReady();
+
+    const cellA = container.querySelector(
+      'tr[data-row-index="0"] input[data-field="word"]',
+    ) as HTMLInputElement;
+    const cellB = container.querySelector(
+      'tr[data-row-index="0"] input[data-field="translation"]',
+    ) as HTMLInputElement;
+
+    cellA.focus();
+    cellA.value = '풋사과';
+    cellB.focus();
+    expect(document.activeElement).toBe(cellB);
+
+    cellA.dispatchEvent(new Event('change', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(view.controller.getState().loading).toBe(true);
+      expect(harness.sheets.writeCalls).toHaveLength(1);
+    });
+
+    // During loading: true, Cell B must remain connected and focused
+    expect(cellB.isConnected).toBe(true);
+    expect(document.activeElement).toBe(cellB);
+
+    resolveWrite();
+    await vi.waitFor(() => {
+      expect(view.controller.getState().loading).toBe(false);
+    });
+
+    // After updateRow finishes, Cell B must STILL be the same DOM node and keep focus
+    expect(
+      container.querySelector('tr[data-row-index="0"] input[data-field="translation"]'),
+    ).toBe(cellB);
+    expect(cellB.isConnected).toBe(true);
+    expect(document.activeElement).toBe(cellB);
+
+    view.unmount();
     container.remove();
   });
 });

@@ -56,6 +56,7 @@ export function createHomeView(
   let syncStatusEl: HTMLElement | null = null;
   let syncWarningsEl: HTMLElement | null = null;
 
+  let exportSectionEl: HTMLElement | null = null;
   let exportButtonsEl: HTMLElement | null = null;
   let spreadsheetTagsNoticeEl: HTMLElement | null = null;
   let includeNonDuoWrapEl: HTMLLabelElement | null = null;
@@ -99,7 +100,8 @@ export function createHomeView(
     const googleConnected = state.connections.googleSheetsConnected;
     const ankiConnected = state.connections.ankiConnectConnected;
     const allConnected = googleConnected && ankiConnected;
-    const showConnections = !state.settings.hideHomeConnections && !allConnected;
+    const showConnections =
+      state.initialized && !state.settings.hideHomeConnections && !allConnected;
 
     setElementVisible(connectionsSectionEl, showConnections);
     if (connectionButtonsRowEl) {
@@ -174,7 +176,7 @@ export function createHomeView(
     }
 
     // 3. Sync Section
-    const anyConnected = googleConnected || ankiConnected;
+    const anyConnected = state.initialized && (googleConnected || ankiConnected);
     setElementVisible(syncSectionEl, anyConnected);
     if (syncButtonEl) {
       syncButtonEl.disabled = state.loading;
@@ -191,6 +193,7 @@ export function createHomeView(
     }
 
     // 4. Export Section
+    setElementVisible(exportSectionEl, state.initialized);
     if (exportButtonsEl) {
       const doc = exportButtonsEl.ownerDocument;
       const exportButtons: HTMLButtonElement[] = [];
@@ -258,7 +261,8 @@ export function createHomeView(
       // 2. Connections Section
       const connectionsSection = doc.createElement('section');
       connectionsSection.id = 'home-connections';
-      connectionsSection.className = 'panel-section';
+      connectionsSection.className = 'panel-section is-hidden';
+      connectionsSection.hidden = true;
 
       const connHeading = doc.createElement('h2');
       connHeading.className = 'section-heading';
@@ -334,7 +338,8 @@ export function createHomeView(
 
       // 4. Export Section
       const exportSection = doc.createElement('section');
-      exportSection.className = 'panel-section';
+      exportSection.className = 'panel-section is-hidden';
+      exportSection.hidden = true;
 
       const exportHeading = doc.createElement('h2');
       exportHeading.className = 'section-heading';
@@ -399,6 +404,7 @@ export function createHomeView(
       syncButtonEl = syncButton;
       syncStatusEl = syncStatus;
       syncWarningsEl = syncWarnings;
+      exportSectionEl = exportSection;
       exportButtonsEl = exportButtons;
       spreadsheetTagsNoticeEl = tagsNotice;
       includeNonDuoWrapEl = toggleWrap;
@@ -439,6 +445,7 @@ export function createHomeView(
       syncButtonEl = null;
       syncStatusEl = null;
       syncWarningsEl = null;
+      exportSectionEl = null;
       exportButtonsEl = null;
       spreadsheetTagsNoticeEl = null;
       includeNonDuoWrapEl = null;

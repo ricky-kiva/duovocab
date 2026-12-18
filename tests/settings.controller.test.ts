@@ -566,6 +566,60 @@ describe('SettingsController', () => {
     const ankiRes = await controller.connectAnki();
     expect(ankiRes.errorMessage).toMatch(/AnkiConnect/i);
   });
+
+  it('clears stale statusMessage on init(), updateSetting(), toggleExportVisibility(), and reorderExport()', async () => {
+    const { ctx } = createTestContext();
+    const controller = new SettingsController(ctx);
+    await controller.init();
+
+    await controller.connectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+
+    await controller.updateSetting({ simplifyRomanization: true });
+    expect(controller.getState().statusMessage).toBeUndefined();
+
+    await controller.connectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+
+    await controller.toggleExportVisibility('tsv');
+    expect(controller.getState().statusMessage).toBeUndefined();
+
+    await controller.connectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+
+    await controller.reorderExport('tsv', 'up');
+    expect(controller.getState().statusMessage).toBeUndefined();
+
+    await controller.connectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+
+    await controller.init();
+    expect(controller.getState().statusMessage).toBeUndefined();
+  });
+
+  it('handles storageRepo.saveSettings failures gracefully in toggleExportVisibility and reorderExport without unhandled rejection', async () => {
+    const { ctx, storageRepo, loadingEvents } = createTestContext();
+    const controller = new SettingsController(ctx);
+    await controller.init();
+
+    vi.spyOn(storageRepo, 'saveSettings').mockRejectedValue(new Error('Storage quota exceeded'));
+
+    const toggleState = await controller.toggleExportVisibility('tsv');
+    expect(toggleState.errorMessage).toBe('Storage quota exceeded');
+    expect(toggleState.statusMessage).toBeUndefined();
+    expect(loadingEvents.at(-1)).toEqual({
+      loading: false,
+      error: 'Storage quota exceeded',
+    });
+
+    const reorderState = await controller.reorderExport('tsv', 'up');
+    expect(reorderState.errorMessage).toBe('Storage quota exceeded');
+    expect(reorderState.statusMessage).toBeUndefined();
+    expect(loadingEvents.at(-1)).toEqual({
+      loading: false,
+      error: 'Storage quota exceeded',
+    });
+  });
 });
 
 describe('SettingsView', () => {
@@ -728,5 +782,52 @@ describe('SettingsView', () => {
     expect(tabSpreadsheet.hidden).toBe(true);
     shell.destroy();
     document.body.innerHTML = '';
+  });
+
+  it('cleans up DOM listeners on unmount() and preserves export-list focus during toggle and reorder', async () => {
+    const { ctx, storageRepo } = createTestContext();
+    const saveSpy = vi.spyOn(storageRepo, 'saveSettings');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const view = createSettingsView(ctx);
+    view.mount(container);
+    await flushMicrotasks();
+
+    const tsvCheckbox = container.querySelector(
+      '#export-options-list input[type="checkbox"][data-format="tsv"]',
+    ) as HTMLInputElement;
+    tsvCheckbox.focus();
+    tsvCheckbox.checked = true;
+    tsvCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushMicrotasks();
+
+    expect(
+      container.querySelector('#export-options-list input[type="checkbox"][data-format="tsv"]'),
+    ).toBe(tsvCheckbox);
+    expect(document.activeElement).toBe(tsvCheckbox);
+
+    const moveTsvUp = container.querySelector(
+      '#export-options-list button[data-action="move-up"][data-format="tsv"]',
+    ) as HTMLButtonElement;
+    moveTsvUp.focus();
+    moveTsvUp.click();
+    await flushMicrotasks();
+
+    expect(
+      container.querySelector('#export-options-list button[data-action="move-up"][data-format="tsv"]'),
+    ).toBe(moveTsvUp);
+    expect(document.activeElement).toBe(moveTsvUp);
+
+    const chkSimplify = container.querySelector('#chk-simplify-romanization') as HTMLInputElement;
+    const callsBeforeUnmount = saveSpy.mock.calls.length;
+
+    view.unmount();
+    chkSimplify.checked = true;
+    chkSimplify.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushMicrotasks();
+
+    expect(saveSpy.mock.calls.length).toBe(callsBeforeUnmount);
+    container.remove();
   });
 });

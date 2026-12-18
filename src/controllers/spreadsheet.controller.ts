@@ -96,6 +96,7 @@ export type FileDownloader = (payload: DownloadFilePayload) => void | Promise<vo
 export interface SpreadsheetControllerDeps {
   readonly downloadFile?: FileDownloader;
   readonly now?: () => number;
+  readonly googleClientIdFallback?: string;
 }
 
 interface ResolvedCourseInfo {
@@ -170,6 +171,21 @@ function normalizeTagArray(tags: readonly string[], placeDuoFirst: boolean): str
   return ordered;
 }
 
+function getBuildGoogleClientId(): string {
+  try {
+    const env = (
+      import.meta as unknown as {
+        readonly env?: { readonly VITE_GOOGLE_CLIENT_ID?: string };
+      }
+    ).env;
+    return typeof env?.VITE_GOOGLE_CLIENT_ID === 'string'
+      ? env.VITE_GOOGLE_CLIENT_ID.trim()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
 function hasSupportedImportExtension(filename: string): boolean {
   const lower = filename.trim().toLowerCase();
   return SUPPORTED_IMPORT_EXTENSIONS.some((ext) => lower.endsWith(ext));
@@ -179,6 +195,7 @@ export class SpreadsheetController {
   private readonly ctx: ControllerContext;
   private readonly downloadFile: FileDownloader;
   private readonly now: () => number;
+  private readonly googleClientIdFallback?: string;
   private readonly listeners = new Set<(state: SpreadsheetState) => void>();
 
   private state: SpreadsheetState = {
@@ -194,6 +211,7 @@ export class SpreadsheetController {
     this.ctx = ctx;
     this.downloadFile = deps.downloadFile ?? defaultDownloadFile;
     this.now = deps.now ?? (() => Date.now());
+    this.googleClientIdFallback = deps.googleClientIdFallback;
   }
 
   getState(): SpreadsheetState {
@@ -212,6 +230,18 @@ export class SpreadsheetController {
     for (const listener of this.listeners) {
       listener(this.state);
     }
+  }
+
+  private resolveGoogleClientId(settings: AppSettings): string {
+    const fromSettings = settings.googleClientId?.trim();
+    if (fromSettings) {
+      return fromSettings;
+    }
+    const fromOption = this.googleClientIdFallback?.trim();
+    if (fromOption) {
+      return fromOption;
+    }
+    return getBuildGoogleClientId();
   }
 
   private resolveCourseInfo(settings: AppSettings): ResolvedCourseInfo {
@@ -253,7 +283,7 @@ export class SpreadsheetController {
       return { accessToken: currentToken, connections: conn };
     }
 
-    const clientId = settings.googleClientId?.trim() ?? '';
+    const clientId = this.resolveGoogleClientId(settings);
     let authResponse: BackgroundGoogleAuthResponse | null = null;
     try {
       authResponse = await this.ctx.sendBackgroundMessage<BackgroundGoogleAuthResponse>({
@@ -409,10 +439,30 @@ export class SpreadsheetController {
   }
 
   async loadRows(): Promise<SpreadsheetState> {
+    this.setState({
+      ...this.state,
+      warning: undefined,
+      statusMessage: undefined,
+      error: undefined,
+    });
+
     return this.runWithLoading('Loading spreadsheet...', async () => {
       try {
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
+        if (this.state.courseKey !== courseInfo.courseKey) {
+          this.setState({
+            ...this.state,
+            courseKey: courseInfo.courseKey,
+            learningLanguage: courseInfo.learningLanguage,
+            entries: [],
+            hasLoaded: false,
+            spreadsheetUrl: undefined,
+            warning: undefined,
+            statusMessage: undefined,
+          });
+        }
+
         const { accessToken, connections } = await this.resolveValidAccessToken(settings);
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
         const entries = await this.readEntriesFromSheet(accessToken, meta, courseInfo);
@@ -447,6 +497,38 @@ export class SpreadsheetController {
   async updateRow(index: number, patch: RowUpdatePatch): Promise<SpreadsheetState> {
     return this.runWithLoading('Saving row...', async () => {
       try {
+        if (this.state.hasLoaded) {
+          const preloaded = this.state.entries[index];
+          if (!preloaded) {
+            const error = `Row ${index + 1} does not exist.`;
+            const nextState: SpreadsheetState = {
+              ...this.state,
+              loading: false,
+              error,
+              statusMessage: undefined,
+            };
+            this.setState(nextState);
+            return { result: nextState, error };
+          }
+
+          const preWord = (patch.word ?? preloaded.word).trim();
+          const preTranslation = (patch.translation ?? preloaded.translation).trim();
+          if (preWord.length === 0 || preTranslation.length === 0) {
+            const error =
+              preWord.length === 0
+                ? 'Word cannot be empty.'
+                : 'Translation cannot be empty.';
+            const nextState: SpreadsheetState = {
+              ...this.state,
+              loading: false,
+              error,
+              statusMessage: undefined,
+            };
+            this.setState(nextState);
+            return { result: nextState, error };
+          }
+        }
+
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
         const { accessToken, connections } = await this.resolveValidAccessToken(settings);
@@ -463,6 +545,7 @@ export class SpreadsheetController {
             ...this.state,
             loading: false,
             error,
+            statusMessage: undefined,
           };
           this.setState(nextState);
           return { result: nextState, error };
@@ -470,6 +553,21 @@ export class SpreadsheetController {
 
         const nextWord = (patch.word ?? current.word).trim();
         const nextTranslation = (patch.translation ?? current.translation).trim();
+        if (nextWord.length === 0 || nextTranslation.length === 0) {
+          const error =
+            nextWord.length === 0
+              ? 'Word cannot be empty.'
+              : 'Translation cannot be empty.';
+          const nextState: SpreadsheetState = {
+            ...this.state,
+            loading: false,
+            error,
+            statusMessage: undefined,
+          };
+          this.setState(nextState);
+          return { result: nextState, error };
+        }
+
         const nextRomanization = (patch.romanization ?? current.romanization).trim();
         const rawTags = patch.tags !== undefined ? patch.tags : current.tags;
         const hasDuo =
@@ -562,26 +660,26 @@ export class SpreadsheetController {
   async bulkTag(range: BulkTagRange, tagsInput: string): Promise<BulkTagActionResult> {
     return this.runWithLoading<BulkTagActionResult>('Applying bulk tags...', async () => {
       try {
-        if (this.state.hasLoaded) {
-          const precheck = bulkAssignTags(this.state.entries, range, tagsInput);
-          if (precheck.error !== undefined) {
-            const nextState: SpreadsheetState = {
-              ...this.state,
-              loading: false,
-              error: precheck.error,
-              statusMessage: undefined,
-            };
-            this.setState(nextState);
-            return {
-              result: {
-                ok: false,
-                matchedCount: 0,
-                error: precheck.error,
-                state: nextState,
-              },
-              error: precheck.error,
-            };
-          }
+        const precomputedTagResult = this.state.hasLoaded
+          ? bulkAssignTags(this.state.entries, range, tagsInput)
+          : null;
+        if (precomputedTagResult && precomputedTagResult.error !== undefined) {
+          const nextState: SpreadsheetState = {
+            ...this.state,
+            loading: false,
+            error: precomputedTagResult.error,
+            statusMessage: undefined,
+          };
+          this.setState(nextState);
+          return {
+            result: {
+              ok: false,
+              matchedCount: 0,
+              error: precomputedTagResult.error,
+              state: nextState,
+            },
+            error: precomputedTagResult.error,
+          };
         }
 
         const settings = await this.ctx.storageRepo.getSettings();
@@ -592,8 +690,8 @@ export class SpreadsheetController {
         const baseEntries = this.state.hasLoaded
           ? this.state.entries
           : await this.readEntriesFromSheet(accessToken, meta, courseInfo);
-
-        const tagResult = bulkAssignTags(baseEntries, range, tagsInput);
+        const tagResult =
+          precomputedTagResult ?? bulkAssignTags(baseEntries, range, tagsInput);
         if (tagResult.error !== undefined) {
           const nextState: SpreadsheetState = {
             ...this.state,

@@ -34,10 +34,42 @@ function copyExtensionAssets(): Plugin {
   };
 }
 
+function stripSetImmediateEvalFallback(): Plugin {
+  const throwExpr =
+    '(function(){throw new TypeError("setImmediate requires a function argument")})()';
+  const yodaExprPattern =
+    /((['"])function\2\s*!==?\s*typeof\s+([A-Za-z_$][\w$]*)\s*&&\s*\(\s*\3\s*=\s*)(?:new\s+)?Function\(\s*(['"])\4\s*\+\s*\3\s*\)(\s*\))/g;
+  const standardExprPattern =
+    /(typeof\s+([A-Za-z_$][\w$]*)\s*!==?\s*(['"])function\3\s*&&\s*\(\s*\2\s*=\s*)(?:new\s+)?Function\(\s*(['"])\4\s*\+\s*\2\s*\)(\s*\))/g;
+  const ifBlockPattern =
+    /(if\s*\(\s*(?:typeof\s+([A-Za-z_$][\w$]*)\s*!==?\s*(['"])function\3|(['"])function\4\s*!==?\s*typeof\s+([A-Za-z_$][\w$]*))\s*\)\s*\{?\s*(?:\2|\5)\s*=\s*)(?:new\s+)?Function\(\s*(['"])\6\s*\+\s*(?:\2|\5)\s*\)/g;
+
+  return {
+    name: 'strip-setimmediate-eval-fallback',
+    enforce: 'post',
+    renderChunk(code, chunk) {
+      if (!chunk.fileName.endsWith('.js')) {
+        return null;
+      }
+      if (chunk.name !== 'popup' && !chunk.fileName.includes('popup')) {
+        return null;
+      }
+      const nextCode = code
+        .replace(yodaExprPattern, `$1${throwExpr}$5`)
+        .replace(standardExprPattern, `$1${throwExpr}$5`)
+        .replace(ifBlockPattern, `$1${throwExpr}`);
+      if (nextCode === code) {
+        return null;
+      }
+      return { code: nextCode, map: null };
+    },
+  };
+}
+
 export default defineConfig({
   root: resolve(rootDir, 'src/ui'),
   base: './',
-  plugins: [copyExtensionAssets()],
+  plugins: [stripSetImmediateEvalFallback(), copyExtensionAssets()],
   build: {
     outDir: resolve(rootDir, 'dist'),
     emptyOutDir: true,
