@@ -1,2 +1,8 @@
 .agents
 skills-lock.json
+node_modules/
+dist/
+.env
+.env.*
+coverage/
+*.tsbuildinfo

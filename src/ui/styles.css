@@ -1,0 +1,18 @@
+/* Duovocab popup stylesheet placeholder (Phase 3 implements DESIGN.md tokens & layout) */
+:root {
+  --color-owl: #58cc02;
+  --color-tree-frog: #58a700;
+  --color-macaw: #1cb0f6;
+  --color-canvas: #ffffff;
+  --color-ink-display: #042c60;
+  --color-body: #3c3c3c;
+}
+
+body {
+  margin: 0;
+  padding: 16px;
+  min-width: 360px;
+  background-color: var(--color-canvas);
+  color: var(--color-body);
+  font-family: 'DIN Round', 'Quicksand', 'Nunito', ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+}

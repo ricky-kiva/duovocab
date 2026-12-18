@@ -1,0 +1,349 @@
+import {
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_CONNECTION_STATE,
+  DEFAULT_EXPORT_OPTIONS,
+  type AppSettings,
+  type ConnectionState,
+  type ExportOptionConfig,
+} from '../models/settings';
+import type { CourseSyncCache } from '../models/sync';
+import type { ExportFormat } from '../models/vocab';
+
+export interface StorageBackend {
+  get(keys: string | string[]): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string | string[]): Promise<void>;
+}
+
+const SETTINGS_STORAGE_KEY = 'duovocab_settings';
+const CONNECTIONS_STORAGE_KEY = 'duovocab_connections';
+const COURSE_CACHE_KEY_PREFIX = 'duovocab_course_cache:';
+
+const VALID_EXPORT_FORMATS: readonly ExportFormat[] = ['apkg', 'csv', 'xlsx', 'tsv'];
+
+interface WebExtStorageArea {
+  get(
+    keys?: string | string[] | null,
+    callback?: (items: Record<string, unknown>) => void,
+  ): Promise<Record<string, unknown>> | void;
+  set(items: Record<string, unknown>, callback?: () => void): Promise<void> | void;
+  remove(keys: string | string[], callback?: () => void): Promise<void> | void;
+}
+
+interface ExtensionGlobalShape {
+  readonly browser?: { readonly storage?: { readonly local?: WebExtStorageArea } };
+  readonly chrome?: {
+    readonly storage?: { readonly local?: WebExtStorageArea };
+    readonly runtime?: { readonly lastError?: { readonly message?: string } };
+  };
+}
+
+function createDefaultStorageBackend(): StorageBackend {
+  const getArea = (): WebExtStorageArea => {
+    const g = globalThis as unknown as ExtensionGlobalShape;
+    const area = g.browser?.storage?.local ?? g.chrome?.storage?.local;
+    if (!area) {
+      throw new Error('Browser extension storage.local API is unavailable in this environment.');
+    }
+    return area;
+  };
+
+  const wrapCall = <T>(invoke: (area: WebExtStorageArea, cb: (res: T) => void) => Promise<T> | void): Promise<T> => {
+    const area = getArea();
+    return new Promise<T>((resolve, reject) => {
+      try {
+        const maybePromise = invoke(area, (res: T) => {
+          const g = globalThis as unknown as ExtensionGlobalShape;
+          const err = g.chrome?.runtime?.lastError;
+          if (err) {
+            reject(new Error(err.message ?? 'Chrome storage error'));
+          } else {
+            resolve(res);
+          }
+        });
+        if (maybePromise && typeof (maybePromise as Promise<T>).then === 'function') {
+          (maybePromise as Promise<T>).then(resolve, reject);
+        }
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  };
+
+  return {
+    get: (keys) => wrapCall<Record<string, unknown>>((area, cb) => area.get(keys, cb)),
+    set: (items) => wrapCall<void>((area, cb) => area.set(items, () => cb(undefined))),
+    remove: (keys) => wrapCall<void>((area, cb) => area.remove(keys, () => cb(undefined))),
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isExportFormat(value: unknown): value is ExportFormat {
+  return typeof value === 'string' && (VALID_EXPORT_FORMATS as readonly string[]).includes(value);
+}
+
+function normalizeExportOptions(raw: unknown): readonly ExportOptionConfig[] {
+  const defaultByFormat = new Map<ExportFormat, boolean>(
+    DEFAULT_EXPORT_OPTIONS.map((opt) => [opt.format, opt.visible]),
+  );
+
+  if (!Array.isArray(raw)) {
+    return DEFAULT_EXPORT_OPTIONS.map((opt) => ({ ...opt }));
+  }
+
+  const seen = new Set<ExportFormat>();
+  const normalized: ExportOptionConfig[] = [];
+
+  for (const item of raw) {
+    if (!isRecord(item) || !isExportFormat(item.format) || seen.has(item.format)) {
+      continue;
+    }
+    seen.add(item.format);
+    const defaultVisible = defaultByFormat.get(item.format) ?? true;
+    normalized.push({
+      format: item.format,
+      visible: typeof item.visible === 'boolean' ? item.visible : defaultVisible,
+    });
+  }
+
+  for (const fallback of DEFAULT_EXPORT_OPTIONS) {
+    if (!seen.has(fallback.format)) {
+      normalized.push({ ...fallback });
+    }
+  }
+
+  return normalized;
+}
+
+function sanitizeOptionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function sanitizeSettings(raw: unknown): AppSettings {
+  if (!isRecord(raw)) {
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      exportOptions: DEFAULT_EXPORT_OPTIONS.map((opt) => ({ ...opt })),
+    };
+  }
+
+  const ankiDeckTitle =
+    typeof raw.ankiDeckTitle === 'string' && raw.ankiDeckTitle.trim().length > 0
+      ? raw.ankiDeckTitle
+      : DEFAULT_APP_SETTINGS.ankiDeckTitle;
+
+  const selectedCourseId = sanitizeOptionalString(raw.selectedCourseId);
+  const selectedFromLanguage = sanitizeOptionalString(raw.selectedFromLanguage);
+  const selectedLearningLanguage = sanitizeOptionalString(raw.selectedLearningLanguage);
+  const googleClientId = sanitizeOptionalString(raw.googleClientId);
+
+  return {
+    simplifyRomanization:
+      typeof raw.simplifyRomanization === 'boolean'
+        ? raw.simplifyRomanization
+        : DEFAULT_APP_SETTINGS.simplifyRomanization,
+    disableRomanization:
+      typeof raw.disableRomanization === 'boolean'
+        ? raw.disableRomanization
+        : DEFAULT_APP_SETTINGS.disableRomanization,
+    ankiDeckTitle,
+    exportOptions: normalizeExportOptions(raw.exportOptions),
+    hideHomeConnections:
+      typeof raw.hideHomeConnections === 'boolean'
+        ? raw.hideHomeConnections
+        : DEFAULT_APP_SETTINGS.hideHomeConnections,
+    includeNonDuolingoWords:
+      typeof raw.includeNonDuolingoWords === 'boolean'
+        ? raw.includeNonDuolingoWords
+        : DEFAULT_APP_SETTINGS.includeNonDuolingoWords,
+    ...(selectedCourseId !== undefined ? { selectedCourseId } : {}),
+    ...(selectedFromLanguage !== undefined ? { selectedFromLanguage } : {}),
+    ...(selectedLearningLanguage !== undefined ? { selectedLearningLanguage } : {}),
+    ...(googleClientId !== undefined ? { googleClientId } : {}),
+  };
+}
+
+function sanitizeGoogleSheetTabs(raw: unknown): Readonly<Record<string, number>> | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const tabs: Record<string, number> = {};
+  let hasAny = false;
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      tabs[key] = value;
+      hasAny = true;
+    }
+  }
+  return hasAny ? tabs : undefined;
+}
+
+function sanitizeConnectionState(raw: unknown): ConnectionState {
+  if (!isRecord(raw)) {
+    return { ...DEFAULT_CONNECTION_STATE };
+  }
+
+  const googleAccessToken = sanitizeOptionalString(raw.googleAccessToken);
+  const googleTokenExpiresAt =
+    typeof raw.googleTokenExpiresAt === 'number' && Number.isFinite(raw.googleTokenExpiresAt)
+      ? raw.googleTokenExpiresAt
+      : undefined;
+  const googleSpreadsheetId = sanitizeOptionalString(raw.googleSpreadsheetId);
+  const googleSpreadsheetUrl = sanitizeOptionalString(raw.googleSpreadsheetUrl);
+  const googleSheetTabs = sanitizeGoogleSheetTabs(raw.googleSheetTabs);
+  const ankiConnectUrl =
+    typeof raw.ankiConnectUrl === 'string' && raw.ankiConnectUrl.trim().length > 0
+      ? raw.ankiConnectUrl
+      : DEFAULT_CONNECTION_STATE.ankiConnectUrl;
+
+  return {
+    googleSheetsConnected:
+      typeof raw.googleSheetsConnected === 'boolean'
+        ? raw.googleSheetsConnected
+        : DEFAULT_CONNECTION_STATE.googleSheetsConnected,
+    ...(googleAccessToken !== undefined ? { googleAccessToken } : {}),
+    ...(googleTokenExpiresAt !== undefined ? { googleTokenExpiresAt } : {}),
+    ...(googleSpreadsheetId !== undefined ? { googleSpreadsheetId } : {}),
+    ...(googleSpreadsheetUrl !== undefined ? { googleSpreadsheetUrl } : {}),
+    ...(googleSheetTabs !== undefined ? { googleSheetTabs } : {}),
+    ankiConnectConnected:
+      typeof raw.ankiConnectConnected === 'boolean'
+        ? raw.ankiConnectConnected
+        : DEFAULT_CONNECTION_STATE.ankiConnectConnected,
+    ankiConnectUrl,
+  };
+}
+
+function sanitizeStringArray(raw: unknown): readonly string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter((item): item is string => typeof item === 'string');
+}
+
+function sanitizeCourseSyncCache(courseKey: string, raw: unknown): CourseSyncCache {
+  if (!isRecord(raw)) {
+    return {
+      courseKey,
+      knownDuolingoKeys: [],
+      customRomanizedKeys: [],
+      syncedNoteHashes: {},
+      syncedNoteIds: {},
+    };
+  }
+
+  const syncedNoteHashes: Record<string, string> = {};
+  if (isRecord(raw.syncedNoteHashes)) {
+    for (const [key, value] of Object.entries(raw.syncedNoteHashes)) {
+      if (typeof value === 'string') {
+        syncedNoteHashes[key] = value;
+      }
+    }
+  }
+
+  const syncedNoteIds: Record<string, number> = {};
+  if (isRecord(raw.syncedNoteIds)) {
+    for (const [key, value] of Object.entries(raw.syncedNoteIds)) {
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        syncedNoteIds[key] = value;
+      }
+    }
+  }
+
+  const lastSyncedAt =
+    typeof raw.lastSyncedAt === 'number' && Number.isFinite(raw.lastSyncedAt)
+      ? raw.lastSyncedAt
+      : undefined;
+
+  return {
+    courseKey: typeof raw.courseKey === 'string' && raw.courseKey.length > 0 ? raw.courseKey : courseKey,
+    knownDuolingoKeys: sanitizeStringArray(raw.knownDuolingoKeys),
+    customRomanizedKeys: sanitizeStringArray(raw.customRomanizedKeys),
+    syncedNoteHashes,
+    syncedNoteIds,
+    ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
+  };
+}
+
+export class StorageRepository {
+  private readonly backend: StorageBackend;
+
+  constructor(backend?: StorageBackend) {
+    this.backend = backend ?? createDefaultStorageBackend();
+  }
+
+  async getSettings(): Promise<AppSettings> {
+    const result = await this.backend.get(SETTINGS_STORAGE_KEY);
+    return sanitizeSettings(result[SETTINGS_STORAGE_KEY]);
+  }
+
+  async saveSettings(partial: Partial<AppSettings>): Promise<AppSettings> {
+    const current = await this.getSettings();
+    const merged = sanitizeSettings({
+      ...current,
+      ...partial,
+    });
+    await this.backend.set({ [SETTINGS_STORAGE_KEY]: merged });
+    return merged;
+  }
+
+  async getConnectionState(): Promise<ConnectionState> {
+    const result = await this.backend.get(CONNECTIONS_STORAGE_KEY);
+    return sanitizeConnectionState(result[CONNECTIONS_STORAGE_KEY]);
+  }
+
+  async saveConnectionState(partial: Partial<ConnectionState>): Promise<ConnectionState> {
+    const current = await this.getConnectionState();
+    const merged = sanitizeConnectionState({
+      ...current,
+      ...partial,
+    });
+    await this.backend.set({ [CONNECTIONS_STORAGE_KEY]: merged });
+    return merged;
+  }
+
+  async clearGoogleConnection(): Promise<ConnectionState> {
+    return this.saveConnectionState({
+      googleSheetsConnected: false,
+      googleAccessToken: undefined,
+      googleTokenExpiresAt: undefined,
+      googleSpreadsheetId: undefined,
+      googleSpreadsheetUrl: undefined,
+      googleSheetTabs: undefined,
+    });
+  }
+
+  async clearGoogleTokenOnly(): Promise<ConnectionState> {
+    return this.saveConnectionState({
+      googleSheetsConnected: false,
+      googleAccessToken: undefined,
+      googleTokenExpiresAt: undefined,
+    });
+  }
+
+  async clearAnkiConnection(): Promise<ConnectionState> {
+    return this.saveConnectionState({
+      ankiConnectConnected: false,
+    });
+  }
+
+  async getCourseSyncCache(courseKey: string): Promise<CourseSyncCache> {
+    const storageKey = `${COURSE_CACHE_KEY_PREFIX}${courseKey}`;
+    const result = await this.backend.get(storageKey);
+    return sanitizeCourseSyncCache(courseKey, result[storageKey]);
+  }
+
+  async saveCourseSyncCache(cache: CourseSyncCache): Promise<void> {
+    const storageKey = `${COURSE_CACHE_KEY_PREFIX}${cache.courseKey}`;
+    const sanitized = sanitizeCourseSyncCache(cache.courseKey, cache);
+    await this.backend.set({ [storageKey]: sanitized });
+  }
+
+  async clearCourseSyncCache(courseKey: string): Promise<void> {
+    const storageKey = `${COURSE_CACHE_KEY_PREFIX}${courseKey}`;
+    await this.backend.remove(storageKey);
+  }
+}
