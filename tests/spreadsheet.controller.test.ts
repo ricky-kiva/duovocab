@@ -1,0 +1,667 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi, type Mock } from 'vitest';
+import * as XLSX from 'xlsx';
+import {
+  SpreadsheetController,
+  type DownloadFilePayload,
+} from '../src/controllers/spreadsheet.controller';
+import type { ControllerContext } from '../src/controllers/types';
+import type { AppSettings, ConnectionState } from '../src/models/settings';
+import type { BackgroundRequest, OperationStatus } from '../src/models/sync';
+import type { DuolingoCourse, DuolingoLexeme } from '../src/models/vocab';
+import type { AnkiRepository } from '../src/repositories/anki.repo';
+import type { DuolingoRepository } from '../src/repositories/duolingo.repo';
+import {
+  GoogleAuthError,
+  type SheetMetadata,
+  type SheetRowData,
+  type SheetsRepository,
+} from '../src/repositories/sheets.repo';
+import { StorageRepository, type StorageBackend } from '../src/repositories/storage.repo';
+import { SyncService } from '../src/services/sync.service';
+import { createSpreadsheetView, SpreadsheetView } from '../src/ui/views/spreadsheet.view';
+
+function createMemoryStorageRepo(initial: Record<string, unknown> = {}): StorageRepository {
+  const store = new Map<string, unknown>(Object.entries(initial));
+  const backend: StorageBackend = {
+    async get(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      const out: Record<string, unknown> = {};
+      for (const key of list) {
+        if (store.has(key)) {
+          out[key] = store.get(key);
+        }
+      }
+      return out;
+    },
+    async set(items) {
+      for (const [key, value] of Object.entries(items)) {
+        store.set(key, value);
+      }
+    },
+    async remove(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const key of list) {
+        store.delete(key);
+      }
+    },
+  };
+  return new StorageRepository(backend);
+}
+
+interface MockSheetsHarness {
+  readonly repo: SheetsRepository;
+  rows: SheetRowData[];
+  meta: SheetMetadata;
+  readonly writeCalls: Array<{
+    readonly accessToken: string;
+    readonly meta: SheetMetadata;
+    readonly rows: readonly SheetRowData[];
+    readonly includeRomanizationColumn: boolean;
+  }>;
+  readonly ensureSpreadsheetMock: Mock<(accessToken: string, courseKey: string) => void>;
+  readonly ensureTabMock: Mock<
+    (accessToken: string, spreadsheetId: string, spreadsheetUrl: string, courseKey: string) => void
+  >;
+  readonly readRowsMock: Mock<(accessToken: string, spreadsheetId: string, sheetTitle: string) => void>;
+  readonly writeSheetMock: Mock<
+    (
+      accessToken: string,
+      meta: SheetMetadata,
+      rows: readonly SheetRowData[],
+      options: { readonly includeRomanizationColumn: boolean },
+    ) => void
+  >;
+}
+
+function createMockSheetsHarness(
+  initialRows: readonly SheetRowData[] = [],
+  metaOverrides: Partial<SheetMetadata> = {},
+): MockSheetsHarness {
+  const writeCalls: MockSheetsHarness['writeCalls'] = [];
+  const harness: MockSheetsHarness = {
+    rows: [...initialRows],
+    meta: {
+      spreadsheetId: metaOverrides.spreadsheetId ?? 'sheet-123',
+      spreadsheetUrl:
+        metaOverrides.spreadsheetUrl ?? 'https://docs.google.com/spreadsheets/d/sheet-123',
+      sheetId: metaOverrides.sheetId ?? 77,
+      sheetTitle: metaOverrides.sheetTitle ?? 'en->ko',
+    },
+    writeCalls,
+    ensureSpreadsheetMock: vi.fn(),
+    ensureTabMock: vi.fn(),
+    readRowsMock: vi.fn(),
+    writeSheetMock: vi.fn(),
+    repo: {
+      async ensureDuovocabSpreadsheet(accessToken, courseKey) {
+        harness.ensureSpreadsheetMock(accessToken, courseKey);
+        harness.meta = {
+          ...harness.meta,
+          sheetTitle: courseKey,
+        };
+        return harness.meta;
+      },
+      async ensureCourseSheetTab(accessToken, spreadsheetId, spreadsheetUrl, courseKey) {
+        harness.ensureTabMock(accessToken, spreadsheetId, spreadsheetUrl, courseKey);
+        harness.meta = {
+          spreadsheetId,
+          spreadsheetUrl:
+            spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${spreadsheetId}`,
+          sheetId: harness.meta.sheetId,
+          sheetTitle: courseKey,
+        };
+        return harness.meta;
+      },
+      async readAllRows(accessToken, spreadsheetId, sheetTitle) {
+        harness.readRowsMock(accessToken, spreadsheetId, sheetTitle);
+        return {
+          includeRomanizationHeader: true,
+          rows: [...harness.rows],
+        };
+      },
+      async writeSanitizedSheet(accessToken, meta, rows, options) {
+        harness.writeSheetMock(accessToken, meta, rows, options);
+        harness.rows = [...rows];
+        writeCalls.push({
+          accessToken,
+          meta,
+          rows: [...rows],
+          includeRomanizationColumn: options.includeRomanizationColumn,
+        });
+      },
+    },
+  };
+
+  return harness;
+}
+
+interface TestContextHarness {
+  readonly ctx: ControllerContext;
+  readonly storageRepo: StorageRepository;
+  readonly sheets: MockSheetsHarness;
+  readonly loadingStatuses: OperationStatus[];
+  readonly connectionUpdates: ConnectionState[];
+  readonly sendBackgroundMessageMock: Mock<(req: BackgroundRequest) => Promise<unknown>>;
+  setActiveCourse(course: DuolingoCourse | null): void;
+}
+
+async function createTestContext(options: {
+  readonly initialRows?: readonly SheetRowData[];
+  readonly activeCourse?: DuolingoCourse | null;
+  readonly settings?: Partial<AppSettings>;
+  readonly connections?: Partial<ConnectionState>;
+  readonly sendBackgroundMessage?: (req: BackgroundRequest) => Promise<unknown>;
+} = {}): Promise<TestContextHarness> {
+  const storageRepo = createMemoryStorageRepo();
+  if (options.settings) {
+    await storageRepo.saveSettings(options.settings);
+  }
+  await storageRepo.saveConnectionState({
+    googleSheetsConnected: true,
+    googleAccessToken: 'tok-valid',
+    googleTokenExpiresAt: Date.now() + 3_600_000,
+    googleSpreadsheetId: 'sheet-123',
+    googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-123',
+    googleSheetTabs: { 'en->ko': 77 },
+    ...options.connections,
+  });
+
+  const sheets = createMockSheetsHarness(options.initialRows ?? []);
+  const loadingStatuses: OperationStatus[] = [];
+  const connectionUpdates: ConnectionState[] = [];
+  let activeCourse: DuolingoCourse | null =
+    options.activeCourse !== undefined
+      ? options.activeCourse
+      : {
+          id: 'DUOLINGO_KO_EN',
+          title: 'Korean',
+          fromLanguage: 'en',
+          learningLanguage: 'ko',
+        };
+
+  const sendBackgroundMessageMock = vi.fn(
+    options.sendBackgroundMessage ??
+      (async (req: BackgroundRequest) => {
+        if (req.type === 'DUOVOCAB_FETCH_DUOLINGO') {
+          return { ok: false, authenticated: false, error: 'Logged out' };
+        }
+        return { ok: false, error: 'Unavailable' };
+      }),
+  );
+
+  const duolingoRepo = {} as DuolingoRepository;
+  const ankiRepo = {} as AnkiRepository;
+  const syncService = new SyncService({
+    storageRepo,
+    sheetsRepo: sheets.repo,
+    ankiRepo,
+  });
+
+  const ctx: ControllerContext = {
+    storageRepo,
+    duolingoRepo,
+    sheetsRepo: sheets.repo,
+    ankiRepo,
+    syncService,
+    sendBackgroundMessage: sendBackgroundMessageMock as ControllerContext['sendBackgroundMessage'],
+    onLoadingChange(status) {
+      loadingStatuses.push(status);
+    },
+    onConnectionsChanged(connections) {
+      connectionUpdates.push(connections);
+    },
+    getActiveCourse: () => activeCourse,
+  };
+
+  return {
+    ctx,
+    storageRepo,
+    sheets,
+    loadingStatuses,
+    connectionUpdates,
+    sendBackgroundMessageMock,
+    setActiveCourse(course) {
+      activeCourse = course;
+    },
+  };
+}
+
+function makeMockFile(name: string, bytes: Uint8Array | string): {
+  readonly name: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
+} {
+  const encoded = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+  const copy = new Uint8Array(encoded.length);
+  copy.set(encoded);
+  const buffer = copy.buffer;
+  return {
+    name,
+    async arrayBuffer() {
+      return buffer;
+    },
+  };
+}
+
+describe('SpreadsheetController', () => {
+  it('loadRows() resolves active course tab, ensures spreadsheet when missing, parses custom romanization, and emits loading state', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo, fruit' },
+        { word: '물', translation: 'water', romanization: 'mul-custom', tags: 'drink' },
+      ],
+      connections: {
+        googleSpreadsheetId: undefined,
+        googleSpreadsheetUrl: undefined,
+        googleSheetTabs: undefined,
+      },
+    });
+    await harness.storageRepo.saveCourseSyncCache({
+      courseKey: 'en->ko',
+      knownDuolingoKeys: ['사과'],
+      customRomanizedKeys: ['물'],
+      syncedNoteHashes: {},
+      syncedNoteIds: {},
+    });
+
+    const controller = new SpreadsheetController(harness.ctx);
+    const state = await controller.loadRows();
+
+    expect(state.courseKey).toBe('en->ko');
+    expect(state.entries).toHaveLength(2);
+    expect(state.entries[0]!.source).toBe('duolingo');
+    expect(state.entries[0]!.romanizationCustomized).toBe(false);
+    expect(state.entries[1]!.romanizationCustomized).toBe(true);
+    expect(harness.sheets.ensureSpreadsheetMock).toHaveBeenCalledWith('tok-valid', 'en->ko');
+
+    const savedConn = await harness.storageRepo.getConnectionState();
+    expect(savedConn.googleSpreadsheetId).toBe('sheet-123');
+    expect(savedConn.googleSheetTabs?.['en->ko']).toBe(77);
+
+    expect(harness.loadingStatuses[0]).toEqual({ loading: true, label: 'Loading spreadsheet...' });
+    expect(harness.loadingStatuses[harness.loadingStatuses.length - 1]).toEqual({
+      loading: false,
+      label: 'Loading spreadsheet...',
+      error: '',
+    });
+
+    // Falls back to 'default' when neither active course nor settings languages are available
+    harness.setActiveCourse(null);
+    const defaultState = await controller.loadRows();
+    expect(defaultState.courseKey).toBe('default');
+    expect(harness.sheets.ensureTabMock).toHaveBeenCalledWith(
+      'tok-valid',
+      'sheet-123',
+      'https://docs.google.com/spreadsheets/d/sheet-123',
+      'default',
+    );
+  });
+
+  it('updateRow() marks romanizationCustomized = true, persists customRomanizedKeys, recomputes contentHash, and writes back to Google Sheets', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '여우', translation: 'fox', romanization: 'yeou', tags: 'duo' },
+      ],
+    });
+    const controller = new SpreadsheetController(harness.ctx);
+    await controller.loadRows();
+    const initialHash = controller.getState().entries[0]!.contentHash;
+
+    const updatedState = await controller.updateRow(0, { romanization: 'yôu-edited' });
+
+    const entry = updatedState.entries[0]!;
+    expect(entry.romanization).toBe('yôu-edited');
+    expect(entry.romanizationCustomized).toBe(true);
+    expect(entry.contentHash).not.toBe(initialHash);
+
+    const cache = await harness.storageRepo.getCourseSyncCache('en->ko');
+    expect(cache.customRomanizedKeys).toContain('여우');
+
+    expect(harness.sheets.writeCalls).toHaveLength(1);
+    expect(harness.sheets.writeCalls[0]!.rows[0]!.romanization).toBe('yôu-edited');
+  });
+
+  it('bulkTag() applies valid range tags and returns validation error cleanly without writing on invalid bounds', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '하나', translation: 'one', romanization: 'hana', tags: 'duo' },
+        { word: '둘', translation: 'two', romanization: 'dul', tags: 'duo' },
+        { word: '셋', translation: 'three', romanization: 'set', tags: 'manual' },
+      ],
+    });
+    const controller = new SpreadsheetController(harness.ctx);
+    await controller.loadRows();
+
+    const badResult = await controller.bulkTag({ kind: 'index', start: '3', end: '1' }, 'unit1');
+    expect(badResult.ok).toBe(false);
+    expect(badResult.matchedCount).toBe(0);
+    expect(badResult.error).toMatch(/start <= end/i);
+    expect(harness.sheets.writeCalls).toHaveLength(0);
+
+    const goodResult = await controller.bulkTag(
+      { kind: 'word', start: '둘', end: '셋' },
+      'numbers, core',
+    );
+    expect(goodResult.ok).toBe(true);
+    expect(goodResult.matchedCount).toBe(2);
+    expect(goodResult.state.entries[1]!.tags).toEqual(['duo', 'numbers', 'core']);
+    expect(goodResult.state.entries[2]!.tags).toEqual(['manual', 'numbers', 'core']);
+    expect(harness.sheets.writeCalls).toHaveLength(1);
+  });
+
+  it('sanitize() prunes stale duo rows and updates knownDuolingoKeys when Duolingo is logged in, and skips duo pruning with warning when logged out', async () => {
+    const lexemes: DuolingoLexeme[] = [
+      { word: '사과', translation: 'apple', fromLanguage: 'en', learningLanguage: 'ko' },
+      { word: '우유', translation: 'milk', fromLanguage: 'en', learningLanguage: 'ko' },
+    ];
+
+    // Case 1: Logged out -> passes null, skips duo pruning, preserves knownDuolingoKeys, sets warning
+    const loggedOutHarness = await createTestContext({
+      initialRows: [
+        { word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' },
+        { word: '빈단어', translation: '', romanization: '', tags: 'manual' },
+        { word: '삭제됨', translation: 'old', romanization: 'sakjedoem', tags: 'duo' },
+      ],
+      sendBackgroundMessage: async () => ({
+        ok: false,
+        authenticated: false,
+        error: 'Logged out',
+      }),
+    });
+    await loggedOutHarness.storageRepo.saveCourseSyncCache({
+      courseKey: 'en->ko',
+      knownDuolingoKeys: ['사과', '삭제됨'],
+      customRomanizedKeys: [],
+      syncedNoteHashes: {},
+      syncedNoteIds: {},
+    });
+
+    const loggedOutController = new SpreadsheetController(loggedOutHarness.ctx);
+    await loggedOutController.loadRows();
+    const skippedRes = await loggedOutController.sanitize();
+
+    expect(skippedRes.ok).toBe(true);
+    expect(skippedRes.result?.duolingoCheckSkipped).toBe(true);
+    expect(skippedRes.result?.warning).toMatch(/logged out/i);
+    expect(skippedRes.state.warning).toMatch(/logged out/i);
+    expect(skippedRes.state.entries.map((e) => e.word)).toEqual(['사과', '삭제됨']);
+    const skippedCache = await loggedOutHarness.storageRepo.getCourseSyncCache('en->ko');
+    expect(skippedCache.knownDuolingoKeys).toEqual(['사과', '삭제됨']);
+
+    // Case 2: Logged in -> prunes stale duo, inserts missing duo, preserves custom romanization, sorts duo first
+    const loggedInHarness = await createTestContext({
+      initialRows: [
+        { word: '커피', translation: 'coffee', romanization: 'keopi', tags: 'drink' },
+        { word: '삭제됨', translation: 'old', romanization: 'old-rom', tags: 'duo' },
+        { word: '사과', translation: 'apple', romanization: 'custom-apple', tags: 'fruit, duo' },
+      ],
+      sendBackgroundMessage: async (req) => {
+        if (req.type === 'DUOVOCAB_FETCH_DUOLINGO') {
+          return { ok: true, lexemes, source: 'api' };
+        }
+        return { ok: false, error: 'Unsupported' };
+      },
+    });
+    await loggedInHarness.storageRepo.saveCourseSyncCache({
+      courseKey: 'en->ko',
+      knownDuolingoKeys: ['삭제됨'],
+      customRomanizedKeys: ['사과'],
+      syncedNoteHashes: {},
+      syncedNoteIds: {},
+    });
+
+    const loggedInController = new SpreadsheetController(loggedInHarness.ctx);
+    await loggedInController.loadRows();
+    const res = await loggedInController.sanitize();
+
+    expect(res.ok).toBe(true);
+    expect(res.result?.duolingoCheckSkipped).toBe(false);
+    expect(res.result?.removedStaleDuoCount).toBe(1);
+    expect(res.result?.reinsertedDuoCount).toBe(1);
+    expect(res.state.entries.map((e) => e.word)).toEqual(['사과', '우유', '커피']);
+    expect(res.state.entries[0]!.tags).toEqual(['duo', 'fruit']);
+    expect(res.state.entries[0]!.romanization).toBe('custom-apple');
+
+    const updatedCache = await loggedInHarness.storageRepo.getCourseSyncCache('en->ko');
+    expect(updatedCache.knownDuolingoKeys).toEqual(['사과', '우유']);
+    expect(updatedCache.customRomanizedKeys).toEqual(['사과']);
+  });
+
+  it('fillRomanization() populates missing non-Roman manual words and writes to Google Sheet', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '김치', translation: 'kimchi', romanization: '', tags: 'food' },
+        { word: 'bonjour', translation: 'hello', romanization: '', tags: 'french' },
+        { word: '한국어', translation: 'Korean', romanization: '', tags: 'duo' },
+      ],
+    });
+    const controller = new SpreadsheetController(harness.ctx);
+    await controller.loadRows();
+
+    const res = await controller.fillRomanization();
+    expect(res.ok).toBe(true);
+    expect(res.updatedCount).toBe(1);
+    expect(res.state.entries[0]!.romanization).toBe('gimchi');
+    expect(res.state.entries[1]!.romanization).toBe('');
+    expect(res.state.entries[2]!.romanization).toBe('');
+    expect(harness.sheets.writeCalls).toHaveLength(1);
+  });
+
+  it('importFile() parses .csv and .xlsx files, strips duo, marks manual, and persists to Google Sheet', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '한국어', translation: 'Korean', romanization: 'hangukeo', tags: 'duo' },
+      ],
+    });
+    const controller = new SpreadsheetController(harness.ctx);
+    await controller.loadRows();
+
+    const csvFile = makeMockFile(
+      'extra.csv',
+      '\uFEFFWord,Translation,Romanization,Tags\n김치,kimchi,, "duo, food"\n',
+    );
+    const csvRes = await controller.importFile(csvFile);
+    expect(csvRes.ok).toBe(true);
+    expect(csvRes.importedCount).toBe(1);
+    const kimchi = csvRes.state.entries.find((e) => e.word === '김치')!;
+    expect(kimchi.source).toBe('manual');
+    expect(kimchi.tags).toEqual(['food']);
+    expect(kimchi.romanization).toBe('gimchi');
+    expect(harness.sheets.writeCalls).toHaveLength(1);
+
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['Word', 'Translation', 'Romanization', 'Tags'],
+      ['우유', 'milk', 'custom-milk', 'duo, drink'],
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const xlsxBytes = new Uint8Array(
+      XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer,
+    );
+    const xlsxRes = await controller.importFile(makeMockFile('extra.xlsx', xlsxBytes));
+    expect(xlsxRes.ok).toBe(true);
+    expect(xlsxRes.importedCount).toBe(1);
+    const milk = xlsxRes.state.entries.find((e) => e.word === '우유')!;
+    expect(milk.source).toBe('manual');
+    expect(milk.tags).toEqual(['drink']);
+    expect(milk.romanization).toBe('custom-milk');
+    expect(milk.romanizationCustomized).toBe(true);
+
+    const cache = await harness.storageRepo.getCourseSyncCache('en->ko');
+    expect(cache.customRomanizedKeys).toContain('우유');
+
+    const badFileRes = await controller.importFile(makeMockFile('notes.json', '[]'));
+    expect(badFileRes.ok).toBe(false);
+    expect(badFileRes.error).toMatch(/unsupported/i);
+  });
+
+  it('downloadBaseTemplate() generates UTF-8 BOM CSV with 4 or 3 columns depending on disableRomanization', async () => {
+    const downloads: DownloadFilePayload[] = [];
+    const harness = await createTestContext({
+      settings: { disableRomanization: false },
+    });
+    const controller = new SpreadsheetController(harness.ctx, {
+      downloadFile: (payload) => {
+        downloads.push(payload);
+      },
+    });
+
+    const res4 = await controller.downloadBaseTemplate();
+    expect(res4.ok).toBe(true);
+    expect(downloads).toHaveLength(1);
+    expect(downloads[0]!.filename).toBe('duovocab-template.csv');
+    const text4 = new TextDecoder('utf-8').decode(downloads[0]!.data.slice(3));
+    expect(text4.startsWith('Word,Translation,Romanization,Tags\r\n')).toBe(true);
+
+    await harness.storageRepo.saveSettings({ disableRomanization: true });
+    const res3 = await controller.downloadBaseTemplate();
+    expect(res3.ok).toBe(true);
+    expect(downloads).toHaveLength(2);
+    const text3 = new TextDecoder('utf-8').decode(downloads[1]!.data.slice(3));
+    expect(text3.startsWith('Word,Translation,Tags\r\n')).toBe(true);
+  });
+
+  it('refreshes expired Google token via DUOVOCAB_GOOGLE_AUTH (interactive: false) and clears token on GoogleAuthError(401)', async () => {
+    const nowMs = 1_750_000_000_000;
+    const harness = await createTestContext({
+      initialRows: [{ word: '물', translation: 'water', romanization: 'mul', tags: '' }],
+      settings: { googleClientId: 'client-id-abc' },
+      connections: {
+        googleAccessToken: 'tok-expiring',
+        googleTokenExpiresAt: nowMs + 10_000, // within 60s buffer
+      },
+      sendBackgroundMessage: async (req) => {
+        if (req.type === 'DUOVOCAB_GOOGLE_AUTH') {
+          expect(req.interactive).toBe(false);
+          expect(req.clientId).toBe('client-id-abc');
+          return {
+            ok: true,
+            accessToken: 'tok-refreshed',
+            expiresAt: nowMs + 3_600_000,
+          };
+        }
+        return { ok: false, error: 'unexpected' };
+      },
+    });
+
+    const controller = new SpreadsheetController(harness.ctx, { now: () => nowMs });
+    const loaded = await controller.loadRows();
+    expect(loaded.entries).toHaveLength(1);
+    expect(harness.sheets.readRowsMock).toHaveBeenCalledWith('tok-refreshed', 'sheet-123', 'en->ko');
+    const refreshedConn = await harness.storageRepo.getConnectionState();
+    expect(refreshedConn.googleAccessToken).toBe('tok-refreshed');
+
+    // Now simulate HTTP 401 GoogleAuthError from Sheets API
+    harness.sheets.repo.writeSanitizedSheet = async () => {
+      throw new GoogleAuthError(401, 'Unauthorized');
+    };
+    const after401 = await controller.updateRow(0, { translation: 'cold water' });
+    expect(after401.error).toMatch(/unauthorized/i);
+
+    const clearedConn = await harness.storageRepo.getConnectionState();
+    expect(clearedConn.googleSheetsConnected).toBe(false);
+    expect(clearedConn.googleAccessToken).toBeUndefined();
+    expect(clearedConn.googleSpreadsheetId).toBe('sheet-123');
+    expect(harness.connectionUpdates.at(-1)?.googleSheetsConnected).toBe(false);
+  });
+});
+
+describe('SpreadsheetView DOM', () => {
+  it('renders required controls, duo bold badge, hides Romanization when disabled, handles inline edits, bulk tag errors, sanitize warnings, and prevents XSS', async () => {
+    const xssPayload = '<img src=x onerror=alert(1)>';
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '사과', translation: xssPayload, romanization: 'sagwa', tags: 'duo, fruit' },
+        { word: '커피', translation: 'coffee', romanization: 'keopi', tags: 'drink' },
+      ],
+      sendBackgroundMessage: async () => ({
+        ok: false,
+        authenticated: false,
+        error: 'Logged out',
+      }),
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const view = createSpreadsheetView(harness.ctx) as SpreadsheetView;
+    view.mount(container);
+    await view.whenReady();
+
+    // Required DOM IDs
+    const sanitizeBtn = container.querySelector('#btn-sanitize') as HTMLButtonElement;
+    const fillRomBtn = container.querySelector('#btn-fill-romanization') as HTMLButtonElement;
+    const importInput = container.querySelector('#input-import-file') as HTMLInputElement;
+    const downloadTemplateBtn = container.querySelector(
+      '#btn-download-template',
+    ) as HTMLButtonElement;
+    const bulkForm = container.querySelector('#bulk-tag-form') as HTMLFormElement;
+    const table = container.querySelector('#spreadsheet-table') as HTMLTableElement;
+
+    expect(sanitizeBtn).not.toBeNull();
+    expect(sanitizeBtn.classList.contains('btn-primary')).toBe(true);
+    expect(fillRomBtn).not.toBeNull();
+    expect(fillRomBtn.classList.contains('btn-secondary')).toBe(true);
+    expect(importInput).not.toBeNull();
+    expect(importInput.accept).toBe('.csv,.tsv,.xlsx,.xls');
+    expect(downloadTemplateBtn).not.toBeNull();
+    expect(bulkForm).not.toBeNull();
+    expect(table).not.toBeNull();
+
+    // XSS safety: payload must not create <img> elements
+    expect(container.querySelectorAll('img, script')).toHaveLength(0);
+
+    // Table headers include Romanization when enabled
+    const headers = Array.from(table.querySelectorAll('thead th')).map((th) => th.textContent);
+    expect(headers).toEqual(['#', 'Word', 'Translation', 'Romanization', 'Tags']);
+
+    // Row 1 has bold duo badge
+    const firstRow = table.querySelector('tbody tr[data-row-index="0"]')!;
+    const duoStrong = firstRow.querySelector('strong');
+    expect(duoStrong?.textContent).toBe('duo');
+
+    // Inline editing romanization updates controller + Google Sheet + customRomanizedKeys
+    const romInput = firstRow.querySelector('input[data-field="romanization"]') as HTMLInputElement;
+    romInput.value = 'custom-sagwa';
+    romInput.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => {
+      expect(harness.sheets.writeCalls.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(harness.sheets.writeCalls.at(-1)?.rows[0]?.romanization).toBe('custom-sagwa');
+
+    // Bulk tag form validation error shows banner
+    const startInput = bulkForm.querySelector('#bulk-tag-start') as HTMLInputElement;
+    const endInput = bulkForm.querySelector('#bulk-tag-end') as HTMLInputElement;
+    const tagsInput = bulkForm.querySelector('#bulk-tag-tags') as HTMLInputElement;
+    startInput.value = '5';
+    endInput.value = '1';
+    tagsInput.value = 'unit1';
+    bulkForm.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => {
+      const banner = container.querySelector('#spreadsheet-banner') as HTMLElement;
+      expect(banner.hidden).toBe(false);
+      expect(banner.classList.contains('banner-error')).toBe(true);
+    });
+
+    // Sanitize when logged out shows warning banner
+    sanitizeBtn.click();
+    await vi.waitFor(() => {
+      const banner = container.querySelector('#spreadsheet-banner') as HTMLElement;
+      expect(banner.hidden).toBe(false);
+      expect(banner.classList.contains('banner-warning')).toBe(true);
+      expect(banner.textContent).toMatch(/logged out/i);
+    });
+
+    // When disableRomanization is true, Romanization column is omitted
+    await harness.storageRepo.saveSettings({ disableRomanization: true });
+    await view.controller.loadRows();
+    const headersDisabled = Array.from(table.querySelectorAll('thead th')).map(
+      (th) => th.textContent,
+    );
+    expect(headersDisabled).toEqual(['#', 'Word', 'Translation', 'Tags']);
+
+    view.unmount();
+    expect(container.children).toHaveLength(0);
+    container.remove();
+  });
+});
