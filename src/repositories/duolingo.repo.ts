@@ -38,6 +38,8 @@ export interface FetchOptions {
   readonly maxJitterMs?: number;
   readonly maxRetries?: number;
   readonly baseBackoffMs?: number;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly random?: () => number;
   readonly fetchFn?: typeof fetch;
@@ -90,6 +92,50 @@ const DEFAULT_MIN_JITTER_MS = 350;
 const DEFAULT_MAX_JITTER_MS = 750;
 const DEFAULT_MAX_RETRIES = 3;
 const DEFAULT_BASE_BACKOFF_MS = 1000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+  externalSignal?: AbortSignal,
+): Promise<Response> {
+  const effectiveTimeoutMs =
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_REQUEST_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = (): void => {
+    controller.abort(externalSignal?.reason);
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Duolingo request timed out after ${effectiveTimeoutMs}ms.`));
+  }, effectiveTimeoutMs);
+
+  try {
+    return await fetchFn(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`Duolingo request timed out after ${effectiveTimeoutMs}ms.`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -249,6 +295,7 @@ function parseDuolingoCourses(rawCourses: unknown): DuolingoCourse[] | null {
 export async function fetchUserAndCoursesDirect(
   userId: string,
   fetchFn?: typeof fetch,
+  opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
 ): Promise<DuolingoAuthResponse> {
   const cleanUserId = userId.trim();
   if (!cleanUserId) {
@@ -272,7 +319,13 @@ export async function fetchUserAndCoursesDirect(
 
   let response: Response;
   try {
-    response = await fn(url, { credentials: 'include' });
+    response = await fetchWithTimeout(
+      fn,
+      url,
+      { credentials: 'include' },
+      opts?.timeoutMs,
+      opts?.signal,
+    );
   } catch (err) {
     return {
       authenticated: false,
@@ -476,7 +529,13 @@ export async function fetchCourseLexemesDirect(
 
     let response: Response | null = null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      const candidate = await fetchFn(url, { credentials: 'include' });
+      const candidate = await fetchWithTimeout(
+        fetchFn,
+        url,
+        { credentials: 'include' },
+        opts?.timeoutMs,
+        opts?.signal,
+      );
 
       if (candidate.status === 401 || candidate.status === 403) {
         throw new DuolingoAuthError(
@@ -804,24 +863,49 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
 
     try {
       const tabs = await tabsApi.query({ url: DUOLINGO_TAB_PATTERN });
+      const wordsTabs: typeof tabs[number][] = [];
+      const otherTabs: typeof tabs[number][] = [];
       for (const tab of tabs) {
+        if ((tab.url ?? '').includes('/practice-hub/words')) {
+          wordsTabs.push(tab);
+        } else {
+          otherTabs.push(tab);
+        }
+      }
+      const orderedTabs = [...wordsTabs, ...otherTabs];
+      let fallbackResponse: DuolingoLexemesResponse | null = null;
+
+      for (const tab of orderedTabs) {
         if (typeof tab.id !== 'number') {
           continue;
         }
         try {
           const response = await tabsApi.sendMessage(tab.id, request);
-          if (response !== undefined && response !== null) {
-            return response;
+          if (response === undefined || response === null) {
+            continue;
           }
+          if (request.type === 'DUOVOCAB_FETCH_LEXEMES') {
+            if (!isDuolingoLexemesResponse(response)) {
+              continue;
+            }
+            if (response.ok || !response.authenticated) {
+              return response;
+            }
+            if (fallbackResponse === null) {
+              fallbackResponse = response;
+            }
+            continue;
+          }
+          return response;
         } catch {
           // Try next open Duolingo tab if this one lacks a content script
         }
       }
+
+      return fallbackResponse;
     } catch {
       return null;
     }
-
-    return null;
   }
 
   async checkAuthAndCourses(): Promise<DuolingoAuthResponse> {
@@ -885,6 +969,15 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
             lexemes: scraped,
             source: 'dom',
           };
+        }
+
+        const tabResponse = await this.sendMessageToOpenDuolingoTab({
+          type: 'DUOVOCAB_FETCH_LEXEMES',
+          fromLanguage,
+          learningLanguage,
+        });
+        if (isDuolingoLexemesResponse(tabResponse) && (tabResponse.ok || !tabResponse.authenticated)) {
+          return tabResponse;
         }
 
         return {

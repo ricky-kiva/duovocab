@@ -1,6 +1,6 @@
 import JSZip from 'jszip';
 import initSqlJs from 'sql.js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as XLSX from 'xlsx';
 import { computeEntryContentHash, type VocabEntry } from '../src/models/vocab';
 import {
@@ -14,6 +14,7 @@ import {
   buildApkgExport,
   buildDelimitedExport,
   buildXlsxExport,
+  resolveWasmUrl,
 } from '../src/services/export.service';
 
 function makeEntry(overrides: Partial<VocabEntry> & Pick<VocabEntry, 'word' | 'translation'>): VocabEntry {
@@ -242,6 +243,61 @@ describe('export.service', () => {
         }
       } finally {
         db.close();
+      }
+    });
+
+    it('avoids duplicating Default deck in col.decks when deckTitle is Default', async () => {
+      const res = await buildApkgExport(sampleEntries, { deckTitle: 'Default' });
+      const zip = await JSZip.loadAsync(res.data);
+      const dbBytes = await zip.file('collection.anki2')!.async('uint8array');
+      const SQL = await initSqlJs();
+      const db = new SQL.Database(dbBytes);
+      try {
+        const colRes = db.exec('SELECT decks FROM col');
+        const decks = JSON.parse(String(colRes[0]!.values[0]![0])) as Record<
+          string,
+          { id: number; name: string }
+        >;
+        const defaultDecks = Object.values(decks).filter((d) => d.name === 'Default');
+        expect(defaultDecks).toHaveLength(1);
+      } finally {
+        db.close();
+      }
+    });
+
+    it('resolveWasmUrl prefers browser.runtime.getURL over chrome.runtime.getURL', () => {
+      const globalObj = globalThis as unknown as {
+        browser?: { runtime?: { getURL?: (p: string) => string } };
+        chrome?: { runtime?: { getURL?: (p: string) => string } };
+      };
+      const prevBrowser = globalObj.browser;
+      const prevChrome = globalObj.chrome;
+
+      const browserGetUrl = vi.fn((p: string) => `moz-extension://id/${p}`);
+      const chromeGetUrl = vi.fn((p: string) => `chrome-extension://id/${p}`);
+      globalObj.browser = { runtime: { getURL: browserGetUrl } };
+      globalObj.chrome = { runtime: { getURL: chromeGetUrl } };
+
+      try {
+        expect(resolveWasmUrl()).toBe('moz-extension://id/assets/sql-wasm.wasm');
+        expect(browserGetUrl).toHaveBeenCalledWith('assets/sql-wasm.wasm');
+        expect(chromeGetUrl).not.toHaveBeenCalled();
+
+        delete globalObj.browser;
+        expect(resolveWasmUrl()).toBe('chrome-extension://id/assets/sql-wasm.wasm');
+        expect(chromeGetUrl).toHaveBeenCalledWith('assets/sql-wasm.wasm');
+        expect(resolveWasmUrl('/custom/sql-wasm.wasm')).toBe('/custom/sql-wasm.wasm');
+      } finally {
+        if (prevBrowser === undefined) {
+          delete globalObj.browser;
+        } else {
+          globalObj.browser = prevBrowser;
+        }
+        if (prevChrome === undefined) {
+          delete globalObj.chrome;
+        } else {
+          globalObj.chrome = prevChrome;
+        }
       }
     });
   });

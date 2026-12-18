@@ -21,7 +21,13 @@ const COURSE_CACHE_KEY_PREFIX = 'duovocab_course_cache:';
 
 const VALID_EXPORT_FORMATS: readonly ExportFormat[] = ['apkg', 'csv', 'xlsx', 'tsv'];
 
-interface WebExtStorageArea {
+interface BrowserPromiseStorageArea {
+  get(keys?: string | string[] | null): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string | string[]): Promise<void>;
+}
+
+interface ChromeCallbackStorageArea {
   get(
     keys?: string | string[] | null,
     callback?: (items: Record<string, unknown>) => void,
@@ -31,30 +37,24 @@ interface WebExtStorageArea {
 }
 
 interface ExtensionGlobalShape {
-  readonly browser?: { readonly storage?: { readonly local?: WebExtStorageArea } };
+  readonly browser?: { readonly storage?: { readonly local?: BrowserPromiseStorageArea } };
   readonly chrome?: {
-    readonly storage?: { readonly local?: WebExtStorageArea };
+    readonly storage?: { readonly local?: ChromeCallbackStorageArea };
     readonly runtime?: { readonly lastError?: { readonly message?: string } };
   };
 }
 
 function createDefaultStorageBackend(): StorageBackend {
-  const getArea = (): WebExtStorageArea => {
-    const g = globalThis as unknown as ExtensionGlobalShape;
-    const area = g.browser?.storage?.local ?? g.chrome?.storage?.local;
-    if (!area) {
-      throw new Error('Browser extension storage.local API is unavailable in this environment.');
-    }
-    return area;
-  };
+  const getGlobal = (): ExtensionGlobalShape => globalThis as unknown as ExtensionGlobalShape;
 
-  const wrapCall = <T>(invoke: (area: WebExtStorageArea, cb: (res: T) => void) => Promise<T> | void): Promise<T> => {
-    const area = getArea();
+  const invokeChromeCallback = <T>(
+    area: ChromeCallbackStorageArea,
+    invoke: (cb: (res: T) => void) => Promise<T> | void,
+  ): Promise<T> => {
     return new Promise<T>((resolve, reject) => {
       try {
-        const maybePromise = invoke(area, (res: T) => {
-          const g = globalThis as unknown as ExtensionGlobalShape;
-          const err = g.chrome?.runtime?.lastError;
+        const maybePromise = invoke((res: T) => {
+          const err = getGlobal().chrome?.runtime?.lastError;
           if (err) {
             reject(new Error(err.message ?? 'Chrome storage error'));
           } else {
@@ -70,10 +70,52 @@ function createDefaultStorageBackend(): StorageBackend {
     });
   };
 
+  const missingStorageError = (): Error =>
+    new Error('Browser extension storage.local API is unavailable in this environment.');
+
   return {
-    get: (keys) => wrapCall<Record<string, unknown>>((area, cb) => area.get(keys, cb)),
-    set: (items) => wrapCall<void>((area, cb) => area.set(items, () => cb(undefined))),
-    remove: (keys) => wrapCall<void>((area, cb) => area.remove(keys, () => cb(undefined))),
+    get: async (keys) => {
+      const g = getGlobal();
+      const browserArea = g.browser?.storage?.local;
+      if (browserArea) {
+        return await browserArea.get(keys);
+      }
+      const chromeArea = g.chrome?.storage?.local;
+      if (chromeArea) {
+        return invokeChromeCallback<Record<string, unknown>>(chromeArea, (cb) =>
+          chromeArea.get(keys, cb),
+        );
+      }
+      throw missingStorageError();
+    },
+    set: async (items) => {
+      const g = getGlobal();
+      const browserArea = g.browser?.storage?.local;
+      if (browserArea) {
+        await browserArea.set(items);
+        return;
+      }
+      const chromeArea = g.chrome?.storage?.local;
+      if (chromeArea) {
+        return invokeChromeCallback<void>(chromeArea, (cb) => chromeArea.set(items, () => cb(undefined)));
+      }
+      throw missingStorageError();
+    },
+    remove: async (keys) => {
+      const g = getGlobal();
+      const browserArea = g.browser?.storage?.local;
+      if (browserArea) {
+        await browserArea.remove(keys);
+        return;
+      }
+      const chromeArea = g.chrome?.storage?.local;
+      if (chromeArea) {
+        return invokeChromeCallback<void>(chromeArea, (cb) =>
+          chromeArea.remove(keys, () => cb(undefined)),
+        );
+      }
+      throw missingStorageError();
+    },
   };
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_CONNECTION_STATE,
@@ -491,24 +491,149 @@ describe('StorageRepository', () => {
       await expect(repo.getSettings()).rejects.toThrow(/storage\.local API is unavailable/i);
     });
 
-    it('uses global browser.storage.local when available', async () => {
+    it('uses global browser.storage.local when available and passes strictly 1 argument', async () => {
       const memory = createMemoryStorageBackend();
+      const argCounts: { get: number[]; set: number[]; remove: number[] } = {
+        get: [],
+        set: [],
+        remove: [],
+      };
+      const mockGet = vi.fn(function (this: unknown, keys: string | string[]) {
+        argCounts.get.push(arguments.length);
+        return memory.get(keys);
+      });
+      const mockSet = vi.fn(function (this: unknown, items: Record<string, unknown>) {
+        argCounts.set.push(arguments.length);
+        return memory.set(items);
+      });
+      const mockRemove = vi.fn(function (this: unknown, keys: string | string[]) {
+        argCounts.remove.push(arguments.length);
+        return memory.remove(keys);
+      });
+
       const globalObj = globalThis as unknown as {
-        browser?: { storage?: { local?: StorageBackend } };
+        browser?: {
+          storage?: {
+            local?: {
+              get: typeof mockGet;
+              set: typeof mockSet;
+              remove: typeof mockRemove;
+            };
+          };
+        };
       };
       const prevBrowser = globalObj.browser;
-      globalObj.browser = { storage: { local: memory } };
+      globalObj.browser = {
+        storage: {
+          local: {
+            get: mockGet,
+            set: mockSet,
+            remove: mockRemove,
+          },
+        },
+      };
 
       try {
         const repo = new StorageRepository();
         await repo.saveSettings({ simplifyRomanization: true });
         const loaded = await repo.getSettings();
         expect(loaded.simplifyRomanization).toBe(true);
+        await repo.clearCourseSyncCache('en->ko');
+
+        expect(mockGet).toHaveBeenCalledWith('duovocab_settings');
+        expect(mockSet).toHaveBeenCalledWith({
+          duovocab_settings: expect.objectContaining({ simplifyRomanization: true }),
+        });
+        expect(mockRemove).toHaveBeenCalledWith('duovocab_course_cache:en->ko');
+        expect(argCounts.get.length).toBeGreaterThan(0);
+        expect(argCounts.get.every((n) => n === 1)).toBe(true);
+        expect(argCounts.set).toEqual([1]);
+        expect(argCounts.remove).toEqual([1]);
       } finally {
         if (prevBrowser === undefined) {
           delete globalObj.browser;
         } else {
           globalObj.browser = prevBrowser;
+        }
+      }
+    });
+
+    it('uses chrome.storage.local callback wrapper and rejects on chrome.runtime.lastError', async () => {
+      const store: Record<string, unknown> = {};
+      let nextLastError: { message?: string } | undefined;
+
+      const globalObj = globalThis as unknown as {
+        browser?: unknown;
+        chrome?: {
+          storage?: {
+            local?: {
+              get: (keys: string | string[], cb: (items: Record<string, unknown>) => void) => void;
+              set: (items: Record<string, unknown>, cb: () => void) => void;
+              remove: (keys: string | string[], cb: () => void) => void;
+            };
+          };
+          runtime?: { lastError?: { message?: string } };
+        };
+      };
+      const prevBrowser = globalObj.browser;
+      const prevChrome = globalObj.chrome;
+      delete globalObj.browser;
+
+      globalObj.chrome = {
+        runtime: {
+          get lastError() {
+            return nextLastError;
+          },
+        },
+        storage: {
+          local: {
+            get: (keys, cb) => {
+              const list = Array.isArray(keys) ? keys : [keys];
+              const res: Record<string, unknown> = {};
+              for (const k of list) {
+                if (Object.prototype.hasOwnProperty.call(store, k)) {
+                  res[k] = store[k];
+                }
+              }
+              cb(res);
+            },
+            set: (items, cb) => {
+              Object.assign(store, items);
+              cb();
+            },
+            remove: (keys, cb) => {
+              const list = Array.isArray(keys) ? keys : [keys];
+              for (const k of list) {
+                delete store[k];
+              }
+              cb();
+            },
+          },
+        },
+      };
+
+      try {
+        const repo = new StorageRepository();
+        await repo.saveSettings({ ankiDeckTitle: 'Chrome Deck' });
+        expect((await repo.getSettings()).ankiDeckTitle).toBe('Chrome Deck');
+
+        nextLastError = { message: 'QUOTA_BYTES quota exceeded' };
+        await expect(repo.saveSettings({ hideHomeConnections: true })).rejects.toThrow(
+          'QUOTA_BYTES quota exceeded',
+        );
+        await expect(repo.clearCourseSyncCache('en->ko')).rejects.toThrow(
+          'QUOTA_BYTES quota exceeded',
+        );
+      } finally {
+        if (prevBrowser === undefined) {
+          delete globalObj.browser;
+        } else {
+          globalObj.browser = prevBrowser;
+        }
+        if (prevChrome === undefined) {
+          delete globalObj.chrome;
+        } else {
+          globalObj.chrome = prevChrome;
         }
       }
     });

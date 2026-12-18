@@ -143,16 +143,19 @@ export function buildXlsxExport(
   };
 }
 
-function resolveWasmUrl(sqlWasmUrl?: string): string | undefined {
+export function resolveWasmUrl(sqlWasmUrl?: string): string | undefined {
   if (sqlWasmUrl && sqlWasmUrl.length > 0) {
     return sqlWasmUrl;
   }
-  if (
-    typeof chrome !== 'undefined' &&
-    chrome.runtime &&
-    typeof chrome.runtime.getURL === 'function'
-  ) {
-    return chrome.runtime.getURL('assets/sql-wasm.wasm');
+  const g = globalThis as unknown as {
+    readonly browser?: { readonly runtime?: { readonly getURL?: (path: string) => string } };
+    readonly chrome?: { readonly runtime?: { readonly getURL?: (path: string) => string } };
+  };
+  if (typeof g.browser?.runtime?.getURL === 'function') {
+    return g.browser.runtime.getURL('assets/sql-wasm.wasm');
+  }
+  if (typeof g.chrome?.runtime?.getURL === 'function') {
+    return g.chrome.runtime.getURL('assets/sql-wasm.wasm');
   }
   return undefined;
 }
@@ -310,10 +313,15 @@ function buildCollectionColumns(
     extendRev: 50,
   });
 
-  const decks = {
-    '1': createDeckRecord(1, 'Default', 0, 0),
-    [String(deckId)]: createDeckRecord(deckId, deckTitle, nowSec, -1),
-  };
+  const decks =
+    deckTitle === 'Default'
+      ? {
+          [String(deckId)]: createDeckRecord(deckId, deckTitle, nowSec, -1),
+        }
+      : {
+          '1': createDeckRecord(1, 'Default', 0, 0),
+          [String(deckId)]: createDeckRecord(deckId, deckTitle, nowSec, -1),
+        };
 
   const dconf = {
     '1': {
@@ -394,7 +402,7 @@ export async function buildApkgExport(
   try {
     const nowMs = Date.now();
     const nowSec = Math.floor(nowMs / 1000);
-    const deckId = nowMs;
+    const deckId = deckTitle === 'Default' ? 1 : nowMs;
     const modelId = nowMs + 1;
     const baseNoteId = nowMs + 100;
     const baseCardId = nowMs + 100_000;

@@ -3,6 +3,8 @@ import type { CourseSyncCache, SyncDiff, SyncResult } from '../models/sync';
 import {
   computeEntryContentHash,
   deduplicateLexemes,
+  deduplicateOrderedTags,
+  normalizeTagToken,
   normalizeWordKey,
   type DuolingoLexeme,
   type VocabEntry,
@@ -32,36 +34,8 @@ const LOGGED_OUT_SYNC_WARNING =
 
 const DECK_MOVE_NOTE_ID_CHUNK_SIZE = 200;
 
-function normalizeTagToken(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return '';
-  }
-  return trimmed.toLowerCase() === 'duo' ? 'duo' : trimmed;
-}
-
 function hasDuoTag(tags: readonly string[]): boolean {
   return tags.some((tag) => normalizeTagToken(tag) === 'duo');
-}
-
-function deduplicateTags(tags: readonly string[], placeDuoFirst: boolean): string[] {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-
-  for (const raw of tags) {
-    const token = normalizeTagToken(raw);
-    if (!token || seen.has(token)) {
-      continue;
-    }
-    seen.add(token);
-    ordered.push(token);
-  }
-
-  if (placeDuoFirst && seen.has('duo')) {
-    return ['duo', ...ordered.filter((t) => t !== 'duo')];
-  }
-
-  return ordered;
 }
 
 function createVocabEntry(params: {
@@ -76,7 +50,7 @@ function createVocabEntry(params: {
   const word = params.word.trim();
   const translation = params.translation.trim();
   const romanization = params.romanization.trim();
-  const tags = deduplicateTags(
+  const tags = deduplicateOrderedTags(
     params.source === 'duolingo' ? ['duo', ...params.tags] : params.tags,
     params.source === 'duolingo',
   );
@@ -99,7 +73,7 @@ function createVocabEntry(params: {
 }
 
 function escapeAnkiQueryValue(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return value.replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function isAnkiNoteNotFoundError(err: unknown): boolean {
