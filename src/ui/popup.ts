@@ -7,6 +7,9 @@ import { DefaultSheetsRepository } from '../repositories/sheets.repo';
 import { StorageRepository } from '../repositories/storage.repo';
 import { SyncService } from '../services/sync.service';
 import type { ControllerContext, PopupViewFactories, TabId, TabView } from '../controllers/types';
+import { createHomeView } from './views/home.view';
+import { createSettingsView } from './views/settings.view';
+import { createSpreadsheetView } from './views/spreadsheet.view';
 
 interface RuntimeApiLike {
   sendMessage<T = unknown>(message: unknown, callback?: (response: T) => void): Promise<T> | void;
@@ -59,35 +62,6 @@ export function sendExtensionBackgroundMessage<T>(req: BackgroundRequest): Promi
   return Promise.reject(
     new Error('Browser extension runtime messaging API is unavailable in this environment.'),
   );
-}
-
-function createPlaceholderView(doc: Document, title: string, message: string): TabView {
-  let wrapper: HTMLElement | null = null;
-  return {
-    mount(container: HTMLElement): void {
-      const box = doc.createElement('div');
-      box.className = 'panel-section';
-
-      const heading = doc.createElement('h2');
-      heading.className = 'section-heading';
-      heading.textContent = title;
-
-      const body = doc.createElement('p');
-      body.className = 'body-muted';
-      body.textContent = message;
-
-      box.appendChild(heading);
-      box.appendChild(body);
-      wrapper = box;
-      container.appendChild(box);
-    },
-    unmount(): void {
-      if (wrapper && wrapper.parentNode) {
-        wrapper.parentNode.removeChild(wrapper);
-      }
-      wrapper = null;
-    },
-  };
 }
 
 function setElementVisible(el: HTMLElement | null, visible: boolean): void {
@@ -176,17 +150,11 @@ export async function initPopupShell(
 
     let created: TabView;
     if (tab === 'home') {
-      created = overrides.createHomeView
-        ? overrides.createHomeView(context)
-        : createPlaceholderView(doc, 'Home', 'Duovocab home view is ready.');
+      created = (overrides.createHomeView ?? createHomeView)(context);
     } else if (tab === 'spreadsheet') {
-      created = overrides.createSpreadsheetView
-        ? overrides.createSpreadsheetView(context)
-        : createPlaceholderView(doc, 'Spreadsheet', 'Google Sheets vocabulary view is ready.');
+      created = (overrides.createSpreadsheetView ?? createSpreadsheetView)(context);
     } else {
-      created = overrides.createSettingsView
-        ? overrides.createSettingsView(context)
-        : createPlaceholderView(doc, 'Settings', 'Duovocab settings view is ready.');
+      created = (overrides.createSettingsView ?? createSettingsView)(context);
     }
 
     viewCache.set(tab, created);
