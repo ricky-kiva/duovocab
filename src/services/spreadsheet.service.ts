@@ -3,13 +3,21 @@ import type { AppSettings } from '../models/settings';
 import {
   computeEntryContentHash,
   deduplicateLexemes,
+  deduplicateOrderedTags,
+  normalizeTagToken,
   normalizeWordKey,
   type DuolingoLexeme,
   type VocabEntry,
   type VocabSource,
 } from '../models/vocab';
 import type { SheetRowData } from '../repositories/sheets.repo';
-import { formatVocabRomanization, isNonRomanScript } from './romanize.service';
+import {
+  applyKoreanSimplification,
+  formatVocabRomanization,
+  isKorean,
+  isNonRomanScript,
+  transliterateWord,
+} from './romanize.service';
 
 export type RangeKind = 'index' | 'word' | 'translation';
 
@@ -31,42 +39,11 @@ export interface SanitizeResult {
 const LOGGED_OUT_SANITIZE_WARNING =
   'Duolingo session is logged out or unavailable; skipped pruning Duolingo-tagged rows.';
 
-function normalizeTagToken(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return '';
-  }
-  return trimmed.toLowerCase() === 'duo' ? 'duo' : trimmed;
-}
-
-function deduplicateAndOrderTags(
-  tags: readonly string[],
-  placeDuoFirst: boolean,
-): string[] {
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-
-  for (const raw of tags) {
-    const token = normalizeTagToken(raw);
-    if (!token || seen.has(token)) {
-      continue;
-    }
-    seen.add(token);
-    ordered.push(token);
-  }
-
-  if (placeDuoFirst && seen.has('duo')) {
-    return ['duo', ...ordered.filter((t) => t !== 'duo')];
-  }
-
-  return ordered;
-}
-
 export function parseTagList(input: string): string[] {
   if (!input || input.trim().length === 0) {
     return [];
   }
-  return deduplicateAndOrderTags(input.split(','), false);
+  return deduplicateOrderedTags(input.split(','), false);
 }
 
 function inferRomanizationCustomized(
@@ -85,18 +62,25 @@ function inferRomanizationCustomized(
     return true;
   }
 
-  const standard = formatVocabRomanization(
-    word,
-    { disableRomanization: false, simplifyRomanization: false },
-    learningLanguage,
-  );
-  const simplified = formatVocabRomanization(
-    word,
-    { disableRomanization: false, simplifyRomanization: true },
-    learningLanguage,
-  );
+  if (!isNonRomanScript(word)) {
+    return true;
+  }
 
-  return trimmedRom !== standard && trimmedRom !== simplified;
+  const standard = transliterateWord(word, learningLanguage);
+  if (standard.length === 0) {
+    return true;
+  }
+  if (trimmedRom === standard) {
+    return false;
+  }
+
+  const lang = learningLanguage?.trim().toLowerCase().split(/[-_]/)[0] ?? '';
+  if (lang === 'ko' || isKorean(word.normalize('NFC'))) {
+    const simplified = applyKoreanSimplification(standard, word);
+    return trimmedRom !== simplified;
+  }
+
+  return true;
 }
 
 function buildVocabEntry(params: {
@@ -110,7 +94,7 @@ function buildVocabEntry(params: {
   const word = params.word.trim();
   const translation = params.translation.trim();
   const romanization = params.romanization.trim();
-  const tags = deduplicateAndOrderTags(
+  const tags = deduplicateOrderedTags(
     params.tags,
     params.source === 'duolingo' || params.tags.some((t) => normalizeTagToken(t) === 'duo'),
   );
@@ -284,7 +268,7 @@ export function bulkAssignTags(
     const hasDuo =
       entry.source === 'duolingo' ||
       combined.some((tag) => normalizeTagToken(tag) === 'duo');
-    const tags = deduplicateAndOrderTags(combined, hasDuo);
+    const tags = deduplicateOrderedTags(combined, hasDuo);
 
     return {
       ...entry,
@@ -347,11 +331,11 @@ export function sanitizeEntries(
         continue;
       }
 
-      const normalizedTags = deduplicateAndOrderTags(entry.tags, false);
+      const normalizedTags = deduplicateOrderedTags(entry.tags, false);
       const isDuo = entry.source === 'duolingo' || normalizedTags.includes('duo');
       const source: VocabSource = isDuo ? 'duolingo' : 'manual';
       const tags = isDuo
-        ? deduplicateAndOrderTags(['duo', ...normalizedTags], true)
+        ? deduplicateOrderedTags(['duo', ...normalizedTags], true)
         : normalizedTags;
       const rom = resolveSanitizedRomanization(
         word,
@@ -397,6 +381,7 @@ export function sanitizeEntries(
   }
 
   const seenValidDuoKeys = new Set<string>();
+  const seenManualKeys = new Set<string>();
 
   for (const entry of existingEntries) {
     const word = entry.word.trim();
@@ -407,52 +392,70 @@ export function sanitizeEntries(
     }
 
     const key = normalizeWordKey(word);
-    const normalizedTags = deduplicateAndOrderTags(entry.tags, false);
+    const normalizedTags = deduplicateOrderedTags(entry.tags, false);
     const isDuo = entry.source === 'duolingo' || normalizedTags.includes('duo');
+    const lexeme = duoMap.get(key);
 
-    if (!isDuo) {
+    if (lexeme && lexeme.translation.trim().length > 0) {
+      if (seenValidDuoKeys.has(key)) {
+        if (isDuo) {
+          removedStaleDuoCount += 1;
+        }
+        continue;
+      }
+      if (isDuo && lexeme.translation.trim() !== translation) {
+        removedStaleDuoCount += 1;
+        continue;
+      }
+
+      seenValidDuoKeys.add(key);
+      const finalWord = lexeme.word.trim();
+      const finalTranslation = lexeme.translation.trim();
       const rom = resolveSanitizedRomanization(
-        word,
+        finalWord,
         entry.romanization.trim(),
         entry.romanizationCustomized,
         settings,
         learningLanguage,
       );
-      manualBucket.push(
+      duoBucket.push(
         buildVocabEntry({
-          word,
-          translation,
+          word: finalWord,
+          translation: finalTranslation,
           romanization: rom.romanization,
           romanizationCustomized: rom.romanizationCustomized,
-          tags: normalizedTags,
-          source: 'manual',
+          tags: ['duo', ...normalizedTags.filter((t) => t !== 'duo')],
+          source: 'duolingo',
         }),
       );
       continue;
     }
 
-    const lexeme = duoMap.get(key);
-    if (!lexeme || lexeme.translation.trim() !== translation || seenValidDuoKeys.has(key)) {
+    if (isDuo) {
       removedStaleDuoCount += 1;
       continue;
     }
 
-    seenValidDuoKeys.add(key);
+    if (seenManualKeys.has(key)) {
+      continue;
+    }
+    seenManualKeys.add(key);
+
     const rom = resolveSanitizedRomanization(
-      lexeme.word.trim(),
+      word,
       entry.romanization.trim(),
       entry.romanizationCustomized,
       settings,
       learningLanguage,
     );
-    duoBucket.push(
+    manualBucket.push(
       buildVocabEntry({
-        word: lexeme.word.trim(),
-        translation: lexeme.translation.trim(),
+        word,
+        translation,
         romanization: rom.romanization,
         romanizationCustomized: rom.romanizationCustomized,
-        tags: ['duo', ...normalizedTags.filter((t) => t !== 'duo')],
-        source: 'duolingo',
+        tags: normalizedTags,
+        source: 'manual',
       }),
     );
   }

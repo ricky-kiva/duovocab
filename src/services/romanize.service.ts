@@ -322,18 +322,21 @@ export function transliterateWord(word: string, learningLanguage?: string): stri
   const normalized = word.normalize('NFC');
   const lang = normalizeLanguageCode(learningLanguage);
 
-  if (lang === 'ja' || isJapanese(normalized)) {
+  if (isJapanese(normalized)) {
     if (KANJI_RE.test(normalized)) {
       return '';
     }
     return toRomaji(normalized);
   }
 
-  if (lang === 'ko' || (isKorean(normalized) && !isJapanese(normalized) && !isChinese(normalized))) {
+  if (isKorean(normalized)) {
     return convertHangul(normalized);
   }
 
-  if (lang === 'zh' || lang === 'zs' || isChinese(normalized)) {
+  if (KANJI_RE.test(normalized)) {
+    if (lang === 'ja') {
+      return '';
+    }
     return pinyin(normalized, { toneType: 'symbol', nonZh: 'consecutive' });
   }
 
@@ -354,8 +357,7 @@ export function formatVocabRomanization(
     return '';
   }
 
-  const lang = normalizeLanguageCode(learningLanguage);
-  if (opts.simplifyRomanization && (lang === 'ko' || isKorean(word.normalize('NFC')))) {
+  if (opts.simplifyRomanization && isKorean(word.normalize('NFC'))) {
     return applyKoreanSimplification(base, word);
   }
 

@@ -234,5 +234,30 @@ describe('romanize.service', () => {
         'sôul, dêhanminguk!',
       );
     });
+
+    it('dispatches by actual script first so mixed-script manual words romanize properly across courses', () => {
+      // Korean manual word inside Japanese, Chinese, or Spanish course
+      expect(formatVocabRomanization('한국어', standardOpts, 'ja')).toBe('hangukeo');
+      expect(formatVocabRomanization('어머니', simplifiedOpts, 'ja')).toBe('ômôni');
+      expect(formatVocabRomanization('한국어', standardOpts, 'zh')).toBe('hangukeo');
+      expect(formatVocabRomanization('한국어', standardOpts, 'es')).toBe('hangukeo');
+
+      // Chinese manual word inside Korean or Spanish course
+      expect(formatVocabRomanization('你好', standardOpts, 'ko')).toBe('nǐ hǎo');
+      expect(formatVocabRomanization('你好', standardOpts, 'es')).toBe('nǐ hǎo');
+
+      // Cyrillic manual word inside Japanese, Korean, or Chinese course
+      expect(formatVocabRomanization('привет', standardOpts, 'ja')).toBe('privet');
+      expect(formatVocabRomanization('привет', standardOpts, 'ko')).toBe('privet');
+      expect(formatVocabRomanization('привет', standardOpts, 'zh')).toBe('privet');
+
+      // Japanese Kana inside Korean or Chinese course
+      expect(formatVocabRomanization('にほんご', standardOpts, 'ko')).toBe('nihongo');
+      expect(formatVocabRomanization('にほんご', standardOpts, 'zh')).toBe('nihongo');
+
+      // Kanji disambiguation by learningLanguage ('ja' -> '', 'zh' -> pinyin)
+      expect(formatVocabRomanization('日本語', standardOpts, 'ja')).toBe('');
+      expect(formatVocabRomanization('日本語', standardOpts, 'zh')).toBe('rì běn yǔ');
+    });
   });
 });

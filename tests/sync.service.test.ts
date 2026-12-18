@@ -24,7 +24,7 @@ import {
   type SheetsRepository,
 } from '../src/repositories/sheets.repo';
 import { StorageRepository, type StorageBackend } from '../src/repositories/storage.repo';
-import { ANKI_MODEL_NAME, buildAnkiCardContent } from '../src/services/anki-card.service';
+import { ANKI_MODEL_NAME } from '../src/services/anki-card.service';
 import { formatVocabRomanization } from '../src/services/romanize.service';
 import { buildMergedEntriesAndDiff, SyncService } from '../src/services/sync.service';
 
@@ -684,7 +684,6 @@ describe('sync.service', () => {
         tags: ['duo'],
         source: 'duolingo',
       });
-      const expectedCard = buildAnkiCardContent(entry);
       const storageRepo = createMemoryStorageRepo({
         'duovocab_course_cache:en->ko': {
           courseKey: 'en->ko',
@@ -713,7 +712,6 @@ describe('sync.service', () => {
         },
       });
 
-      expect(expectedCard.front).toBe('one');
       expect(result.unchangedCount).toBe(1);
       expect(ankiRepo.ensureDeck).toHaveBeenCalledWith('Renamed Korean', 'http://127.0.0.1:8765');
       expect(ankiRepo.findCards).toHaveBeenCalledWith(
@@ -723,6 +721,46 @@ describe('sync.service', () => {
       expect(ankiRepo.changeDeck).toHaveBeenCalledWith(
         [401, 402],
         'Renamed Korean',
+        'http://127.0.0.1:8765',
+      );
+    });
+
+    it('normalizes CR/LF newlines to spaces in escaped Anki search queries', async () => {
+      const storageRepo = createMemoryStorageRepo({
+        'duovocab_course_cache:en->es': {
+          courseKey: 'en->es',
+          knownDuolingoKeys: [],
+          syncedNoteHashes: {},
+          syncedNoteIds: { tracked: 12 },
+        },
+      });
+      const { repo: sheetsRepo } = createMockSheetsRepo();
+      const ankiRepo = createMockAnkiRepo({
+        addNotes: vi.fn(async () => [null]),
+        findNotes: vi.fn(async () => [900]),
+      });
+
+      const syncService = new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+      const result = await syncService.sync({
+        courseKey: 'en->es',
+        learningLanguage: 'es',
+        duolingoLexemes: [
+          { word: 'hola', translation: 'line1\r\nline2\nline3', learningLanguage: 'es', fromLanguage: 'en' },
+        ],
+        settings: { ...DEFAULT_APP_SETTINGS, ankiDeckTitle: 'Deck\r\nName' },
+        connections: {
+          ...DEFAULT_CONNECTION_STATE,
+          ankiConnectConnected: true,
+        },
+      });
+
+      expect(result.updatedCount).toBe(1);
+      expect(ankiRepo.findCards).toHaveBeenCalledWith(
+        'nid:12 -deck:"Deck Name"',
+        'http://127.0.0.1:8765',
+      );
+      expect(ankiRepo.findNotes).toHaveBeenCalledWith(
+        'deck:"Deck Name" Front:"line1 line2 line3"',
         'http://127.0.0.1:8765',
       );
     });

@@ -36,6 +36,44 @@ export function normalizeWordKey(word: string): string {
   return word.trim().normalize('NFC').toLowerCase();
 }
 
+/**
+ * Normalizes a single tag token, canonicalizing case-insensitive "duo" to "duo".
+ */
+export function normalizeTagToken(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return '';
+  }
+  return trimmed.toLowerCase() === 'duo' ? 'duo' : trimmed;
+}
+
+/**
+ * Deduplicates tags in first-seen order after normalizing tokens,
+ * optionally placing 'duo' at index 0 when present.
+ */
+export function deduplicateOrderedTags(
+  tags: readonly string[],
+  placeDuoFirst: boolean,
+): string[] {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+
+  for (const raw of tags) {
+    const token = normalizeTagToken(raw);
+    if (!token || seen.has(token)) {
+      continue;
+    }
+    seen.add(token);
+    ordered.push(token);
+  }
+
+  if (placeDuoFirst && seen.has('duo')) {
+    return ['duo', ...ordered.filter((t) => t !== 'duo')];
+  }
+
+  return ordered;
+}
+
 interface LexemeAccumulator {
   readonly base: DuolingoLexeme;
   readonly translations: string[];

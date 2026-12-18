@@ -99,7 +99,7 @@ describe('fetchUserAndCoursesDirect', () => {
 
     expect(fetchMock).toHaveBeenCalledWith(
       'https://www.duolingo.com/2017-06-30/users/12345?fields=id,username,courses,currentCourseId',
-      { credentials: 'include' },
+      expect.objectContaining({ credentials: 'include', signal: expect.any(AbortSignal) }),
     );
     expect(res).toEqual({
       authenticated: true,
@@ -153,6 +153,20 @@ describe('fetchUserAndCoursesDirect', () => {
     expect(resBad.authenticated).toBe(false);
     if (!resBad.authenticated) {
       expect(resBad.reason).toBe('network_error');
+    }
+
+    const abortableFetch = vi.fn<typeof fetch>((_input, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new Error('Aborted'));
+        });
+      });
+    });
+    const resTimeout = await fetchUserAndCoursesDirect('12345', abortableFetch, { timeoutMs: 15 });
+    expect(resTimeout.authenticated).toBe(false);
+    if (!resTimeout.authenticated) {
+      expect(resTimeout.reason).toBe('network_error');
+      expect(resTimeout.message).toMatch(/timed out|abort/i);
     }
   });
 });
@@ -216,17 +230,17 @@ describe('fetchCourseLexemesDirect', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(
       1,
       'https://www.duolingo.com/2017-06-30/users/user-1/courses/en/ko/learned-lexemes?limit=50&startIndex=0&sortBy=ALPHABETICAL',
-      { credentials: 'include' },
+      expect.objectContaining({ credentials: 'include', signal: expect.any(AbortSignal) }),
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
       'https://www.duolingo.com/2017-06-30/users/user-1/courses/en/ko/learned-lexemes?limit=50&startIndex=50&sortBy=ALPHABETICAL',
-      { credentials: 'include' },
+      expect.objectContaining({ credentials: 'include', signal: expect.any(AbortSignal) }),
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,
       'https://www.duolingo.com/2017-06-30/users/user-1/courses/en/ko/learned-lexemes?limit=50&startIndex=100&sortBy=ALPHABETICAL',
-      { credentials: 'include' },
+      expect.objectContaining({ credentials: 'include', signal: expect.any(AbortSignal) }),
     );
 
     expect(sleepCalls).toHaveLength(2);
@@ -323,6 +337,23 @@ describe('fetchCourseLexemesDirect', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('aborts via AbortController when request exceeds timeoutMs', async () => {
+    const abortableFetch = vi.fn<typeof fetch>((_input, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new Error('Aborted'));
+        });
+      });
+    });
+
+    await expect(
+      fetchCourseLexemesDirect('user-1', 'en', 'ko', {
+        fetchFn: abortableFetch,
+        timeoutMs: 15,
+      }),
+    ).rejects.toThrow(/timed out|abort/i);
   });
 });
 
@@ -493,6 +524,80 @@ describe('DefaultDuolingoRepository', () => {
       source: 'dom',
       lexemes: [{ word: '커피', translation: 'coffee', fromLanguage: 'en', learningLanguage: 'ko' }],
     });
+  });
+
+  it('falls back to open /practice-hub/words tab via tabsApi when cookie API fails outside words page, prioritizing words tab', async () => {
+    const jwt = createFakeJwt({ sub: '888' });
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ unexpected: 'shape' }, 200));
+    const sendOrder: number[] = [];
+    const tabsSendMessage = vi.fn(async (tabId: number) => {
+      sendOrder.push(tabId);
+      if (tabId === 10) {
+        return { ok: false, authenticated: true, error: 'Not on words page' };
+      }
+      return {
+        ok: true,
+        source: 'dom',
+        lexemes: [{ word: '물', translation: 'water', fromLanguage: 'en', learningLanguage: 'ko' }],
+      };
+    });
+
+    const repo = new DefaultDuolingoRepository({
+      fetchFn: fetchMock,
+      locationHref: 'chrome-extension://id/popup.html',
+      cookiesApi: {
+        get: vi.fn().mockResolvedValue({ value: jwt }),
+      },
+      tabsApi: {
+        query: vi.fn().mockResolvedValue([
+          { id: 10, url: 'https://www.duolingo.com/learn' },
+          { id: 20, url: 'https://www.duolingo.com/practice-hub/words' },
+        ]),
+        sendMessage: tabsSendMessage,
+      },
+    });
+
+    const result = await repo.fetchLearnedLexemes('en', 'ko');
+    expect(result).toEqual({
+      ok: true,
+      source: 'dom',
+      lexemes: [{ word: '물', translation: 'water', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+    expect(sendOrder[0]).toBe(20);
+  });
+
+  it('does not abort DUOVOCAB_FETCH_LEXEMES on { ok: false, authenticated: true } from a non-words tab', async () => {
+    const tabsSendMessage = vi.fn(async (tabId: number) => {
+      if (tabId === 10) {
+        return { ok: false, authenticated: true, error: 'Schema mismatch on /learn' };
+      }
+      return {
+        ok: true,
+        source: 'dom',
+        lexemes: [{ word: '책', translation: 'book', fromLanguage: 'en', learningLanguage: 'ko' }],
+      };
+    });
+
+    const repo = new DefaultDuolingoRepository({
+      cookiesApi: {
+        get: vi.fn().mockResolvedValue(null),
+      },
+      tabsApi: {
+        query: vi.fn().mockResolvedValue([
+          { id: 10, url: 'https://www.duolingo.com/learn' },
+          { id: 20, url: 'https://www.duolingo.com/shop' },
+        ]),
+        sendMessage: tabsSendMessage,
+      },
+    });
+
+    const result = await repo.fetchLearnedLexemes('en', 'ko');
+    expect(result).toEqual({
+      ok: true,
+      source: 'dom',
+      lexemes: [{ word: '책', translation: 'book', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+    expect(tabsSendMessage).toHaveBeenCalledTimes(2);
   });
 });
 

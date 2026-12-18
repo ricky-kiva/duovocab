@@ -373,6 +373,80 @@ describe('spreadsheet.service', () => {
       expect(res.entries).toHaveLength(5000);
       expect(elapsedMs).toBeLessThan(500);
     });
+
+    it('promotes manual entries matching current Duolingo lexemes without creating duplicates', () => {
+      const existing: VocabEntry[] = [
+        makeEntry({
+          word: '사과',
+          translation: 'manual apple note',
+          romanization: 'custom-sagwa',
+          romanizationCustomized: true,
+          tags: ['fruit', 'core'],
+          source: 'manual',
+        }),
+        makeEntry({
+          word: '커피',
+          translation: 'coffee',
+          romanization: '',
+          tags: ['drink'],
+          source: 'manual',
+        }),
+      ];
+
+      const lexemes: DuolingoLexeme[] = [
+        { word: '사과', translation: 'apple', fromLanguage: 'en', learningLanguage: 'ko' },
+      ];
+
+      const res = sanitizeEntries(
+        existing,
+        lexemes,
+        { disableRomanization: false, simplifyRomanization: false },
+        'ko',
+      );
+
+      expect(res.reinsertedDuoCount).toBe(0);
+      expect(res.removedStaleDuoCount).toBe(0);
+      expect(res.entries).toHaveLength(2);
+      expect(res.entries.map((e) => e.word)).toEqual(['사과', '커피']);
+
+      const promoted = res.entries[0]!;
+      expect(promoted.source).toBe('duolingo');
+      expect(promoted.translation).toBe('apple');
+      expect(promoted.tags).toEqual(['duo', 'fruit', 'core']);
+      expect(promoted.romanization).toBe('custom-sagwa');
+      expect(promoted.romanizationCustomized).toBe(true);
+    });
+
+    it('deduplicates duplicate manual rows by normalized key while keeping the first occurrence', () => {
+      const existing: VocabEntry[] = [
+        makeEntry({
+          word: '커피',
+          translation: 'coffee',
+          romanization: 'keopi',
+          tags: ['drink'],
+          source: 'manual',
+        }),
+        makeEntry({
+          word: '  커피 ',
+          translation: 'coffee duplicate',
+          romanization: 'dup',
+          tags: ['extra'],
+          source: 'manual',
+        }),
+      ];
+
+      const res = sanitizeEntries(
+        existing,
+        [],
+        { disableRomanization: false, simplifyRomanization: false },
+        'ko',
+      );
+
+      expect(res.entries).toHaveLength(1);
+      expect(res.entries[0]!.word).toBe('커피');
+      expect(res.entries[0]!.translation).toBe('coffee');
+      expect(res.entries[0]!.tags).toEqual(['drink']);
+    });
   });
 
   describe('fillMissingRomanization', () => {
