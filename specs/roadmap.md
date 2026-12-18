@@ -86,12 +86,15 @@ Execute **Workers A, B, C, D in parallel** (file-disjoint ownership; use `worksp
   - **Description**: Implement `sheets.repo.ts` (OAuth2, auto-locate/create native Sheet `Duovocab/Duovocab`, batch read/write, bold `duo` cell formatting) and `spreadsheet.service.ts`.
   - **Acceptance**:
     - Range Bulk Tagger supports inclusive word-to-word, translation-to-translation, and index-to-index ranges with multi-tag input on Duolingo and manual entries.
-    - Sanitize removes word-without-translation, translation-without-word, and tag-without-word rows (keeps tagless words), bolds `duo`, puts `duo` first in tags, sorts `duo` rows to top, and applies current Simplify/Disable Romanization rules.
+    - Sanitize runs an efficient single-pass O(N) pipeline with one Google Sheets batch write:
+      1. Builds an O(1) `Map` of current Duolingo words (aborts/skips `duo` pruning with a warning if logged out or fetch fails).
+      2. Removes incomplete rows (word without translation, translation without word, tags without words; keeps tagless words) and removes `duo`-tagged rows missing from Duolingo or with a mismatched translation.
+      3. Re-updates the list by inserting missing/mismatched Duolingo entries with `duo` tag, bolds `duo`, places `duo` first in tags, sorts `duo` rows to the top, and applies current Simplify/Disable Romanization rules.
     - Fill Romanization fills unromanized non-Roman manual words.
     - Import parses `.csv`, `.tsv`, `.xlsx`, `.xls` cleanly; base template generator outputs `.csv`.
   - **Verify**: `npm test -- tests/spreadsheet.service.test.ts`
   - **Dependencies**: Task 1.2
-  - **Files**: `src/repositories/sheets.repo.ts`, `src/services/spreadsheet.service.ts`, `tests/sheets.repo.test.ts`, `tests/spreadsheet.service.test.ts`
+  - **Files**: `src/repositories/sheets.repo.ts`, `src/services/spreadsheet.service.ts`, `tests/sheets.repo.test.ts`, `tests/spreadsheet.service.test.ts` (`spreadsheet.service.ts` also accepts injected Duolingo lookup map for `Sanitize` verification without redundant API calls)
   - **Scope**: M (4 files)
 
 - [ ] **Task 2D (Worker D): AnkiConnect Repo & Incremental Sync Engine**

@@ -39,7 +39,7 @@ Deliver **Duovocab**, a fast, anti-ban, cross-platform Manifest V3 browser exten
    - **Also export non-Duolingo words** toggle (available only when Spreadsheet is connected).
 4. **Spreadsheet Management Tab** *(visible only when Google Spreadsheet is connected)*:
    - View/edit entries; range-based **Bulk Tagging** (word-to-word, translation-to-translation, index-to-index inclusive, multi-tag).
-   - **Sanitize**: remove incomplete rows (word without translation, translation without word, tags without words; keep words without tags), bold `duo`, place `duo` first in tags, sort `duo` entries to the top, apply current Simplify/Disable Romanization rules.
+   - **Sanitize**: fetch current Duolingo words into an O(1) lookup map (if logged out/fetch fails, skip `duo` pruning with a login warning to prevent data loss), then in a single in-memory pass: remove incomplete rows (word without translation, translation without word, tags without words; keep words without tags); remove `duo`-tagged rows whose word is absent from Duolingo or whose translation mismatches Duolingo; re-insert missing/updated Duolingo words (re-updating the list); bold `duo`, place `duo` first in tags, sort `duo` entries to the top, apply current Simplify/Disable Romanization rules, and persist in one Google Sheets batch write.
    - **Fill Romanization**: populate romanization for unromanized non-Roman manual words.
    - **Import** (`.csv`, `.tsv`, `.xlsx`, `.xls`) + mini notice to download the base `.csv` format template.
 5. **Anki Integration & Exports**:
