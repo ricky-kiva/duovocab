@@ -1,0 +1,913 @@
+import { deduplicateLexemes, type DuolingoCourse, type DuolingoLexeme } from '../models/vocab';
+
+export type DuolingoContentRequest =
+  | { readonly type: 'DUOVOCAB_CHECK_AUTH' }
+  | {
+      readonly type: 'DUOVOCAB_FETCH_LEXEMES';
+      readonly fromLanguage: string;
+      readonly learningLanguage: string;
+    };
+
+export type DuolingoAuthResponse =
+  | {
+      readonly authenticated: true;
+      readonly userId: string;
+      readonly username?: string;
+      readonly courses: readonly DuolingoCourse[];
+    }
+  | {
+      readonly authenticated: false;
+      readonly reason: 'logged_out' | 'network_error';
+      readonly message: string;
+    };
+
+export type DuolingoLexemesResponse =
+  | {
+      readonly ok: true;
+      readonly lexemes: readonly DuolingoLexeme[];
+      readonly source: 'api' | 'dom';
+    }
+  | {
+      readonly ok: false;
+      readonly authenticated: boolean;
+      readonly error: string;
+    };
+
+export interface FetchOptions {
+  readonly minJitterMs?: number;
+  readonly maxJitterMs?: number;
+  readonly maxRetries?: number;
+  readonly baseBackoffMs?: number;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly random?: () => number;
+  readonly fetchFn?: typeof fetch;
+}
+
+export interface DuolingoRepository {
+  checkAuthAndCourses(): Promise<DuolingoAuthResponse>;
+  fetchLearnedLexemes(
+    fromLanguage: string,
+    learningLanguage: string,
+    opts?: FetchOptions,
+  ): Promise<DuolingoLexemesResponse>;
+}
+
+export class DuolingoAuthError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'DuolingoAuthError';
+    this.status = status;
+  }
+}
+
+export interface CookiesApiLike {
+  get(details: { url: string; name: string }): Promise<{ readonly value?: string } | null | undefined>;
+}
+
+export interface TabsApiLike {
+  query(queryInfo: { url: string }): Promise<readonly { readonly id?: number; readonly url?: string }[]>;
+  sendMessage(tabId: number, message: DuolingoContentRequest): Promise<unknown>;
+  create?: (createProperties: { url: string }) => Promise<unknown>;
+}
+
+export interface DuolingoRepositoryDeps {
+  readonly fetchFn?: typeof fetch;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly random?: () => number;
+  readonly doc?: Document;
+  readonly locationHref?: string;
+  readonly cookiesApi?: CookiesApiLike;
+  readonly tabsApi?: TabsApiLike;
+}
+
+const DUOLINGO_ORIGIN = 'https://www.duolingo.com';
+const DUOLINGO_TAB_PATTERN = 'https://www.duolingo.com/*';
+const PAGE_LIMIT = 50;
+const MAX_PAGES_GUARD = 1000;
+const DEFAULT_MIN_JITTER_MS = 350;
+const DEFAULT_MAX_JITTER_MS = 750;
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_BASE_BACKOFF_MS = 1000;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function decodeBase64UrlUtf8(segment: string): string | null {
+  if (!segment || !/^[A-Za-z0-9_-]+={0,2}$/.test(segment)) {
+    return null;
+  }
+
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const paddingNeeded = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(paddingNeeded);
+
+  try {
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new TextDecoder().decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts `jwt_token` from a standard HTTP Cookie / `document.cookie` string.
+ */
+export function extractJwtFromCookieString(cookieString: string): string | null {
+  if (!cookieString) {
+    return null;
+  }
+  const pairs = cookieString.split(';');
+  for (const pair of pairs) {
+    const eqIndex = pair.indexOf('=');
+    if (eqIndex <= 0) {
+      continue;
+    }
+    const name = pair.slice(0, eqIndex).trim();
+    if (name !== 'jwt_token') {
+      continue;
+    }
+    let rawValue = pair.slice(eqIndex + 1).trim();
+    if (rawValue.startsWith('"') && rawValue.endsWith('"') && rawValue.length >= 2) {
+      rawValue = rawValue.slice(1, -1);
+    }
+    if (rawValue.includes('%')) {
+      try {
+        rawValue = decodeURIComponent(rawValue);
+      } catch {
+        // Keep raw value if malformed percent-encoding
+      }
+    }
+    return rawValue.length > 0 ? rawValue : null;
+  }
+  return null;
+}
+
+/**
+ * Decodes JWT `sub` claim (base64url) from a `jwt_token` cookie value without `eval` or `Buffer`.
+ * Returns `null` if the token is malformed, expired, or lacks a valid `sub`.
+ */
+export function extractUserIdFromJwt(jwtToken: string): string | null {
+  const trimmed = jwtToken.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const parts = trimmed.split('.');
+  if (parts.length !== 3 || !parts[1]) {
+    return null;
+  }
+
+  const decodedJson = decodeBase64UrlUtf8(parts[1]);
+  if (decodedJson === null) {
+    return null;
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(decodedJson);
+  } catch {
+    return null;
+  }
+
+  if (!isRecord(payload)) {
+    return null;
+  }
+
+  if (typeof payload.exp === 'number' && Number.isFinite(payload.exp)) {
+    if (payload.exp * 1000 <= Date.now()) {
+      return null;
+    }
+  }
+
+  const sub = payload.sub;
+  if (typeof sub === 'string') {
+    const cleanSub = sub.trim();
+    return cleanSub.length > 0 ? cleanSub : null;
+  }
+  if (typeof sub === 'number' && Number.isFinite(sub)) {
+    return String(sub);
+  }
+
+  return null;
+}
+
+function parseDuolingoCourses(rawCourses: unknown): DuolingoCourse[] | null {
+  if (!Array.isArray(rawCourses)) {
+    return null;
+  }
+
+  const courses: DuolingoCourse[] = [];
+  for (const item of rawCourses) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const fromLanguage = typeof item.fromLanguage === 'string' ? item.fromLanguage.trim() : '';
+    const learningLanguage =
+      typeof item.learningLanguage === 'string' ? item.learningLanguage.trim() : '';
+    if (!fromLanguage || !learningLanguage) {
+      continue;
+    }
+    const id =
+      typeof item.id === 'string' && item.id.trim().length > 0
+        ? item.id.trim()
+        : `DUOLINGO_${learningLanguage.toUpperCase()}_${fromLanguage.toUpperCase()}`;
+    const title =
+      typeof item.title === 'string' && item.title.trim().length > 0
+        ? item.title.trim()
+        : learningLanguage;
+    const xp = typeof item.xp === 'number' && Number.isFinite(item.xp) ? item.xp : undefined;
+
+    courses.push({
+      id,
+      title,
+      fromLanguage,
+      learningLanguage,
+      ...(xp !== undefined ? { xp } : {}),
+    });
+  }
+
+  return courses;
+}
+
+/**
+ * Queries Duolingo user profile and enrolled courses directly using session cookies.
+ * Never throws unhandled errors; returns structured `logged_out` or `network_error`.
+ */
+export async function fetchUserAndCoursesDirect(
+  userId: string,
+  fetchFn?: typeof fetch,
+): Promise<DuolingoAuthResponse> {
+  const cleanUserId = userId.trim();
+  if (!cleanUserId) {
+    return {
+      authenticated: false,
+      reason: 'logged_out',
+      message: 'Missing Duolingo user ID.',
+    };
+  }
+
+  const fn = fetchFn ?? globalThis.fetch;
+  if (typeof fn !== 'function') {
+    return {
+      authenticated: false,
+      reason: 'network_error',
+      message: 'Fetch API is unavailable.',
+    };
+  }
+
+  const url = `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(cleanUserId)}?fields=id,username,courses,currentCourseId`;
+
+  let response: Response;
+  try {
+    response = await fn(url, { credentials: 'include' });
+  } catch (err) {
+    return {
+      authenticated: false,
+      reason: 'network_error',
+      message: err instanceof Error ? err.message : 'Network error contacting Duolingo.',
+    };
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    return {
+      authenticated: false,
+      reason: 'logged_out',
+      message: `Duolingo session is logged out (HTTP ${response.status}).`,
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      authenticated: false,
+      reason: 'network_error',
+      message: `Duolingo user request failed with HTTP ${response.status}.`,
+    };
+  }
+
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return {
+      authenticated: false,
+      reason: 'network_error',
+      message: 'Invalid JSON received from Duolingo user endpoint.',
+    };
+  }
+
+  if (!isRecord(body)) {
+    return {
+      authenticated: false,
+      reason: 'network_error',
+      message: 'Unexpected Duolingo user response shape.',
+    };
+  }
+
+  const courses = parseDuolingoCourses(body.courses);
+  if (courses === null) {
+    return {
+      authenticated: false,
+      reason: 'network_error',
+      message: 'Unexpected Duolingo courses schema.',
+    };
+  }
+
+  const resolvedId =
+    typeof body.id === 'string' && body.id.trim().length > 0
+      ? body.id.trim()
+      : typeof body.id === 'number' && Number.isFinite(body.id)
+        ? String(body.id)
+        : cleanUserId;
+  const username =
+    typeof body.username === 'string' && body.username.trim().length > 0
+      ? body.username.trim()
+      : undefined;
+
+  return {
+    authenticated: true,
+    userId: resolvedId,
+    ...(username !== undefined ? { username } : {}),
+    courses,
+  };
+}
+
+function computeJitterDelay(minMs: number, maxMs: number, randomFn: () => number): number {
+  const low = Math.max(0, Math.min(minMs, maxMs));
+  const high = Math.max(low, maxMs);
+  const clampedRandom = Math.min(Math.max(randomFn(), 0), 0.999999999999);
+  const delay = low + Math.floor(clampedRandom * (high - low + 1));
+  return Math.min(high, Math.max(low, delay));
+}
+
+function parseNumericRetryAfterMs(headerValue: string | null): number | null {
+  if (!headerValue) {
+    return null;
+  }
+  const trimmed = headerValue.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return null;
+  }
+  const seconds = Number(trimmed);
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    return null;
+  }
+  return Math.round(seconds * 1000);
+}
+
+function extractRawLexemesArray(body: Record<string, unknown>): readonly unknown[] | null {
+  if (Array.isArray(body.learnedLexemes)) {
+    return body.learnedLexemes;
+  }
+  if (Array.isArray(body.lexemes)) {
+    return body.lexemes;
+  }
+  return null;
+}
+
+function mapRawLexemes(
+  raw: unknown,
+  fromLanguage: string,
+  learningLanguage: string,
+): DuolingoLexeme[] {
+  if (!isRecord(raw)) {
+    return [];
+  }
+
+  const word =
+    typeof raw.text === 'string'
+      ? raw.text
+      : typeof raw.word === 'string'
+        ? raw.word
+        : '';
+  if (word.trim().length === 0) {
+    return [];
+  }
+
+  const lexemeId =
+    typeof raw.id === 'string' && raw.id.trim().length > 0
+      ? raw.id.trim()
+      : typeof raw.lexemeId === 'string' && raw.lexemeId.trim().length > 0
+        ? raw.lexemeId.trim()
+        : undefined;
+
+  if (Array.isArray(raw.translations)) {
+    const cleanedTranslations = raw.translations
+      .filter((t): t is string => typeof t === 'string')
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+
+    if (cleanedTranslations.length === 0) {
+      return [
+        {
+          ...(lexemeId !== undefined ? { lexemeId } : {}),
+          word,
+          translation: '',
+          fromLanguage,
+          learningLanguage,
+        },
+      ];
+    }
+
+    return cleanedTranslations.map((translation) => ({
+      ...(lexemeId !== undefined ? { lexemeId } : {}),
+      word,
+      translation,
+      fromLanguage,
+      learningLanguage,
+    }));
+  }
+
+  const translation = typeof raw.translation === 'string' ? raw.translation.trim() : '';
+  return [
+    {
+      ...(lexemeId !== undefined ? { lexemeId } : {}),
+      word,
+      translation,
+      fromLanguage,
+      learningLanguage,
+    },
+  ];
+}
+
+/**
+ * Fetches all learned lexemes for a course via paginated API calls (`limit=50`),
+ * with randomized inter-page jitter (`[350, 750]` ms) and exponential backoff on `429`/`5xx`.
+ * Throws `DuolingoAuthError` on `401`/`403`.
+ */
+export async function fetchCourseLexemesDirect(
+  userId: string,
+  fromLanguage: string,
+  learningLanguage: string,
+  opts?: FetchOptions,
+): Promise<readonly DuolingoLexeme[]> {
+  const minJitterMs = opts?.minJitterMs ?? DEFAULT_MIN_JITTER_MS;
+  const maxJitterMs = opts?.maxJitterMs ?? DEFAULT_MAX_JITTER_MS;
+  const maxRetries = Math.max(0, opts?.maxRetries ?? DEFAULT_MAX_RETRIES);
+  const baseBackoffMs = opts?.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
+  const sleep = opts?.sleep ?? defaultSleep;
+  const random = opts?.random ?? Math.random;
+  const fetchFn = opts?.fetchFn ?? globalThis.fetch;
+
+  if (typeof fetchFn !== 'function') {
+    throw new Error('Fetch API is unavailable.');
+  }
+
+  const collected: DuolingoLexeme[] = [];
+  let offset = 0;
+
+  for (let page = 0; page < MAX_PAGES_GUARD; page++) {
+    const url =
+      `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(userId)}` +
+      `/courses/${encodeURIComponent(fromLanguage)}/${encodeURIComponent(learningLanguage)}` +
+      `/learned-lexemes?limit=${PAGE_LIMIT}&startIndex=${offset}&sortBy=ALPHABETICAL`;
+
+    let response: Response | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const candidate = await fetchFn(url, { credentials: 'include' });
+
+      if (candidate.status === 401 || candidate.status === 403) {
+        throw new DuolingoAuthError(
+          candidate.status,
+          `Duolingo session unauthorized (HTTP ${candidate.status}).`,
+        );
+      }
+
+      const isRetryable =
+        candidate.status === 429 || (candidate.status >= 500 && candidate.status < 600);
+      if (isRetryable) {
+        if (attempt < maxRetries) {
+          const retryAfterMs = parseNumericRetryAfterMs(
+            candidate.headers?.get('Retry-After') ?? null,
+          );
+          const delayMs = retryAfterMs ?? baseBackoffMs * 2 ** attempt;
+          await sleep(delayMs);
+          continue;
+        }
+        throw new Error(
+          `Duolingo lexemes request failed with HTTP ${candidate.status} after ${maxRetries} retries.`,
+        );
+      }
+
+      if (!candidate.ok) {
+        throw new Error(`Duolingo lexemes request failed with HTTP ${candidate.status}.`);
+      }
+
+      response = candidate;
+      break;
+    }
+
+    if (!response) {
+      throw new Error('Duolingo lexemes request failed with no response.');
+    }
+
+    const body: unknown = await response.json();
+    if (!isRecord(body)) {
+      throw new Error('Unexpected Duolingo learned-lexemes response schema.');
+    }
+
+    const rawList = extractRawLexemesArray(body);
+    if (rawList === null) {
+      throw new Error('Unexpected Duolingo learned-lexemes response schema.');
+    }
+
+    for (const rawItem of rawList) {
+      const mapped = mapRawLexemes(rawItem, fromLanguage, learningLanguage);
+      for (const item of mapped) {
+        collected.push(item);
+      }
+    }
+
+    let hasMore = false;
+    let nextOffset = offset + rawList.length;
+
+    if (isRecord(body.pagination)) {
+      const pagination = body.pagination;
+      if (pagination.nextStartIndex === null) {
+        hasMore = false;
+      } else if (
+        typeof pagination.nextStartIndex === 'number' &&
+        Number.isFinite(pagination.nextStartIndex) &&
+        pagination.nextStartIndex > offset
+      ) {
+        nextOffset = pagination.nextStartIndex;
+        hasMore = rawList.length > 0;
+      } else if (
+        typeof pagination.totalLexemes === 'number' &&
+        Number.isFinite(pagination.totalLexemes)
+      ) {
+        hasMore = rawList.length > 0 && nextOffset < pagination.totalLexemes;
+      } else {
+        hasMore = rawList.length >= PAGE_LIMIT;
+      }
+    } else {
+      hasMore = rawList.length >= PAGE_LIMIT;
+    }
+
+    if (!hasMore) {
+      break;
+    }
+
+    offset = nextOffset;
+    await sleep(computeJitterDelay(minJitterMs, maxJitterMs, random));
+  }
+
+  return deduplicateLexemes(collected);
+}
+
+function readElementText(el: Element | null | undefined): string {
+  return el?.textContent?.trim() ?? '';
+}
+
+function extractPairFromContainer(container: Element): { word: string; translation: string } | null {
+  const attrWord = container.getAttribute('data-word')?.trim() ?? '';
+  const attrTranslation = container.getAttribute('data-translation')?.trim() ?? '';
+  if (attrWord.length > 0) {
+    return { word: attrWord, translation: attrTranslation };
+  }
+
+  const wordEl = container.querySelector(
+    '[data-test="word-text"], [data-test="lexeme-text"], .word, .vocab-word, h3, strong',
+  );
+  const translationEl = container.querySelector(
+    '[data-test="word-translation"], [data-test="lexeme-translation"], .translation, .vocab-translation, p, small',
+  );
+
+  if (wordEl) {
+    const word = readElementText(wordEl);
+    const translation =
+      translationEl && translationEl !== wordEl ? readElementText(translationEl) : '';
+    if (word.length > 0) {
+      return { word, translation };
+    }
+  }
+
+  const cells = container.querySelectorAll(':scope > td, :scope > span, :scope > div, :scope > p');
+  const texts: string[] = [];
+  for (const cell of cells) {
+    if (cell.getAttribute('role') === 'button') {
+      continue;
+    }
+    const text = readElementText(cell);
+    if (text.length > 0) {
+      texts.push(text);
+    }
+  }
+  if (texts.length >= 2 && texts[0]) {
+    return { word: texts[0], translation: texts[1] ?? '' };
+  }
+
+  return null;
+}
+
+/**
+ * Scrapes vocabulary items from Duolingo's `/practice-hub/words` DOM as a fallback
+ * when the learned-lexemes API schema fails or changes.
+ */
+export function scrapePracticeHubDom(
+  doc: Document,
+  fromLanguage: string,
+  learningLanguage: string,
+): readonly DuolingoLexeme[] {
+  const scraped: DuolingoLexeme[] = [];
+
+  const primaryContainers = doc.querySelectorAll(
+    '[data-test="word-item"], [data-test="vocab-item"], [data-test="practice-hub-word"], [data-vocab-item], [data-word]',
+  );
+
+  const containers =
+    primaryContainers.length > 0
+      ? primaryContainers
+      : doc.querySelectorAll(
+          '[data-test="words-list"] li, [data-test="vocab-list"] li, main table tbody tr, main ul li, main [role="listitem"]',
+        );
+
+  for (const container of containers) {
+    const pair = extractPairFromContainer(container);
+    if (!pair || pair.word.length === 0) {
+      continue;
+    }
+    scraped.push({
+      word: pair.word,
+      translation: pair.translation,
+      fromLanguage,
+      learningLanguage,
+    });
+  }
+
+  return deduplicateLexemes(scraped);
+}
+
+interface WebExtGlobalShape {
+  readonly browser?: {
+    readonly cookies?: CookiesApiLike;
+    readonly tabs?: TabsApiLike;
+  };
+  readonly chrome?: {
+    readonly cookies?: {
+      get(
+        details: { url: string; name: string },
+        cb: (cookie: { value?: string } | null) => void,
+      ): void;
+    };
+    readonly tabs?: {
+      query(
+        queryInfo: { url: string },
+        cb: (tabs: readonly { id?: number; url?: string }[]) => void,
+      ): void;
+      sendMessage(
+        tabId: number,
+        message: DuolingoContentRequest,
+        cb: (response: unknown) => void,
+      ): void;
+    };
+    readonly runtime?: {
+      readonly lastError?: { readonly message?: string };
+    };
+  };
+}
+
+function getDefaultCookiesApi(): CookiesApiLike | null {
+  const g = globalThis as unknown as WebExtGlobalShape;
+  if (g.browser?.cookies) {
+    return g.browser.cookies;
+  }
+  const chromeCookies = g.chrome?.cookies;
+  if (!chromeCookies) {
+    return null;
+  }
+  return {
+    get: (details) =>
+      new Promise((resolve, reject) => {
+        chromeCookies.get(details, (cookie) => {
+          const err = g.chrome?.runtime?.lastError;
+          if (err) {
+            reject(new Error(err.message ?? 'Chrome cookies.get error'));
+          } else {
+            resolve(cookie);
+          }
+        });
+      }),
+  };
+}
+
+function getDefaultTabsApi(): TabsApiLike | null {
+  const g = globalThis as unknown as WebExtGlobalShape;
+  if (g.browser?.tabs) {
+    return g.browser.tabs;
+  }
+  const chromeTabs = g.chrome?.tabs;
+  if (!chromeTabs) {
+    return null;
+  }
+  return {
+    query: (queryInfo) =>
+      new Promise((resolve, reject) => {
+        chromeTabs.query(queryInfo, (tabs) => {
+          const err = g.chrome?.runtime?.lastError;
+          if (err) {
+            reject(new Error(err.message ?? 'Chrome tabs.query error'));
+          } else {
+            resolve(tabs ?? []);
+          }
+        });
+      }),
+    sendMessage: (tabId, message) =>
+      new Promise((resolve, reject) => {
+        chromeTabs.sendMessage(tabId, message, (response) => {
+          const err = g.chrome?.runtime?.lastError;
+          if (err) {
+            reject(new Error(err.message ?? 'Chrome tabs.sendMessage error'));
+          } else {
+            resolve(response);
+          }
+        });
+      }),
+  };
+}
+
+function isDuolingoAuthResponse(value: unknown): value is DuolingoAuthResponse {
+  return isRecord(value) && typeof value.authenticated === 'boolean';
+}
+
+function isDuolingoLexemesResponse(value: unknown): value is DuolingoLexemesResponse {
+  return isRecord(value) && typeof value.ok === 'boolean';
+}
+
+export class DefaultDuolingoRepository implements DuolingoRepository {
+  private readonly deps: DuolingoRepositoryDeps;
+
+  constructor(deps: DuolingoRepositoryDeps = {}) {
+    this.deps = deps;
+  }
+
+  private getDocument(): Document | null {
+    if (this.deps.doc) {
+      return this.deps.doc;
+    }
+    return typeof document !== 'undefined' ? document : null;
+  }
+
+  private isPracticeHubWordsPage(): boolean {
+    const href =
+      this.deps.locationHref ??
+      (typeof window !== 'undefined' && window.location ? window.location.href : '');
+    return href.includes('/practice-hub/words');
+  }
+
+  private async resolveUserIdFromCookies(): Promise<string | null> {
+    const cookiesApi = this.deps.cookiesApi ?? getDefaultCookiesApi();
+    if (cookiesApi) {
+      try {
+        const cookie = await cookiesApi.get({ url: DUOLINGO_ORIGIN, name: 'jwt_token' });
+        if (cookie?.value) {
+          const userId = extractUserIdFromJwt(cookie.value);
+          if (userId) {
+            return userId;
+          }
+        }
+      } catch {
+        // Fall through to document.cookie or active tab messaging
+      }
+    }
+
+    const doc = this.getDocument();
+    if (doc) {
+      const jwt = extractJwtFromCookieString(doc.cookie);
+      if (jwt) {
+        return extractUserIdFromJwt(jwt);
+      }
+    }
+
+    return null;
+  }
+
+  private async sendMessageToOpenDuolingoTab(
+    request: DuolingoContentRequest,
+  ): Promise<unknown | null> {
+    const tabsApi = this.deps.tabsApi ?? getDefaultTabsApi();
+    if (!tabsApi) {
+      return null;
+    }
+
+    try {
+      const tabs = await tabsApi.query({ url: DUOLINGO_TAB_PATTERN });
+      for (const tab of tabs) {
+        if (typeof tab.id !== 'number') {
+          continue;
+        }
+        try {
+          const response = await tabsApi.sendMessage(tab.id, request);
+          if (response !== undefined && response !== null) {
+            return response;
+          }
+        } catch {
+          // Try next open Duolingo tab if this one lacks a content script
+        }
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
+  }
+
+  async checkAuthAndCourses(): Promise<DuolingoAuthResponse> {
+    const userId = await this.resolveUserIdFromCookies();
+    if (userId) {
+      return fetchUserAndCoursesDirect(userId, this.deps.fetchFn);
+    }
+
+    const tabResponse = await this.sendMessageToOpenDuolingoTab({ type: 'DUOVOCAB_CHECK_AUTH' });
+    if (isDuolingoAuthResponse(tabResponse)) {
+      return tabResponse;
+    }
+
+    return {
+      authenticated: false,
+      reason: 'logged_out',
+      message: 'Please log in to Duolingo in your browser to sync vocabulary.',
+    };
+  }
+
+  async fetchLearnedLexemes(
+    fromLanguage: string,
+    learningLanguage: string,
+    opts?: FetchOptions,
+  ): Promise<DuolingoLexemesResponse> {
+    const userId = await this.resolveUserIdFromCookies();
+    if (userId) {
+      const mergedOpts: FetchOptions = {
+        ...opts,
+        fetchFn: opts?.fetchFn ?? this.deps.fetchFn,
+        sleep: opts?.sleep ?? this.deps.sleep,
+        random: opts?.random ?? this.deps.random,
+      };
+
+      try {
+        const lexemes = await fetchCourseLexemesDirect(
+          userId,
+          fromLanguage,
+          learningLanguage,
+          mergedOpts,
+        );
+        return {
+          ok: true,
+          lexemes,
+          source: 'api',
+        };
+      } catch (err) {
+        if (err instanceof DuolingoAuthError) {
+          return {
+            ok: false,
+            authenticated: false,
+            error: err.message,
+          };
+        }
+
+        const doc = this.getDocument();
+        if (doc && this.isPracticeHubWordsPage()) {
+          const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
+          return {
+            ok: true,
+            lexemes: scraped,
+            source: 'dom',
+          };
+        }
+
+        return {
+          ok: false,
+          authenticated: true,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    const tabResponse = await this.sendMessageToOpenDuolingoTab({
+      type: 'DUOVOCAB_FETCH_LEXEMES',
+      fromLanguage,
+      learningLanguage,
+    });
+    if (isDuolingoLexemesResponse(tabResponse)) {
+      return tabResponse;
+    }
+
+    return {
+      ok: false,
+      authenticated: false,
+      error: 'Not logged in to Duolingo.',
+    };
+  }
+}
