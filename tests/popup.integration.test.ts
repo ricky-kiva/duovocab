@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectionState } from '../src/models/settings';
 import type { BackgroundRequest } from '../src/models/sync';
-import type { DuolingoCourse } from '../src/models/vocab';
+import { formatCoursePairLabel, type DuolingoCourse } from '../src/models/vocab';
 import type { AnkiRepository } from '../src/repositories/anki.repo';
 import type {
   DuolingoAuthResponse,
@@ -30,6 +30,14 @@ const SPANISH_COURSE: DuolingoCourse = {
   fromLanguage: 'en',
   learningLanguage: 'es',
   xp: 600,
+};
+
+const GERMAN_COURSE: DuolingoCourse = {
+  id: 'DUOLINGO_DE_EN',
+  title: 'German',
+  fromLanguage: 'en',
+  learningLanguage: 'de',
+  xp: 400,
 };
 
 const CHROME_UA =
@@ -87,6 +95,7 @@ function createMemoryStorageRepo(initialData: Record<string, unknown> = {}): Sto
 
 function createHarness(options: {
   readonly authResponse?: DuolingoAuthResponse;
+  readonly courses?: readonly DuolingoCourse[];
   readonly rowsByTab?: Readonly<Record<string, readonly SheetRowData[]>>;
   readonly initialConnections?: Partial<ConnectionState>;
   readonly ankiCheckError?: Error;
@@ -96,7 +105,7 @@ function createHarness(options: {
     authenticated: true,
     userId: 'user-1',
     username: 'learner',
-    courses: [KOREAN_COURSE, SPANISH_COURSE],
+    courses: options.courses ?? [KOREAN_COURSE, SPANISH_COURSE],
   };
 
   const duolingoRepo: DuolingoRepository = {
@@ -108,21 +117,35 @@ function createHarness(options: {
     })),
   };
 
+  const standardizeSheetTitle = (courseKey: string): string => {
+    const match = /^([a-z]{2,3})\s*(?:->|→)\s*([a-z]{2,3})$/i.exec(courseKey.trim());
+    if (match?.[1] && match[2]) {
+      return formatCoursePairLabel(match[1], match[2]);
+    }
+    return courseKey;
+  };
+
   const sheetsRepo: SheetsRepository = {
-    ensureDuovocabSpreadsheet: vi.fn(async (_token, courseKey) => ({
-      spreadsheetId: 'sheet-1',
-      spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
-      sheetId: courseKey === 'en->es' ? 2 : 1,
-      sheetTitle: courseKey,
-    })),
-    ensureCourseSheetTab: vi.fn(async (_token, spreadsheetId, spreadsheetUrl, courseKey) => ({
-      spreadsheetId,
-      spreadsheetUrl: spreadsheetUrl || 'https://docs.google.com/spreadsheets/d/sheet-1',
-      sheetId: courseKey === 'en->es' ? 2 : 1,
-      sheetTitle: courseKey,
-    })),
+    ensureDuovocabSpreadsheet: vi.fn(async (_token, courseKey) => {
+      const sheetTitle = standardizeSheetTitle(courseKey);
+      return {
+        spreadsheetId: 'sheet-1',
+        spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+        sheetId: sheetTitle.includes('ES') ? 2 : sheetTitle.includes('DE') ? 3 : 1,
+        sheetTitle,
+      };
+    }),
+    ensureCourseSheetTab: vi.fn(async (_token, spreadsheetId, spreadsheetUrl, courseKey) => {
+      const sheetTitle = standardizeSheetTitle(courseKey);
+      return {
+        spreadsheetId,
+        spreadsheetUrl: spreadsheetUrl || 'https://docs.google.com/spreadsheets/d/sheet-1',
+        sheetId: sheetTitle.includes('ES') ? 2 : sheetTitle.includes('DE') ? 3 : 1,
+        sheetTitle,
+      };
+    }),
     readAllRows: vi.fn(async (_token, _spreadsheetId, sheetTitle) => ({
-      includeRomanizationHeader: true,
+      includeRomanizationHeader: !sheetTitle.toLowerCase().endsWith('es') && !sheetTitle.toLowerCase().endsWith('de'),
       rows: options.rowsByTab?.[sheetTitle] ?? [
         {
           word: '사랑',
@@ -633,8 +656,8 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     loadPopupHtmlIntoDocument(document);
     const harness = createHarness({
       rowsByTab: {
-        'en->ko': [{ word: '물', translation: 'water', romanization: 'mul', tags: 'duo' }],
-        'en->es': [{ word: 'agua', translation: 'water', romanization: '', tags: 'duo' }],
+        'EN -> KO': [{ word: '물', translation: 'water', romanization: 'mul', tags: 'duo' }],
+        'EN -> ES': [{ word: 'agua', translation: 'water', romanization: '', tags: 'duo' }],
       },
     });
 
@@ -684,17 +707,16 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(wordInput?.value).toBe('agua');
     });
 
-    // Side-by-side actions row, plain template link, inline file extensions, and space-between meta row
+    // Side-by-side actions row, compact template links, inline file extensions, and space-between meta row
     const actionsRow = document.querySelector('.spreadsheet-actions-row');
     expect(actionsRow).not.toBeNull();
     expect(actionsRow?.contains(document.getElementById('btn-sanitize'))).toBe(true);
-    expect(actionsRow?.contains(document.getElementById('btn-fill-romanization'))).toBe(true);
 
-    const templateLink = document.getElementById('btn-download-template') as HTMLButtonElement | null;
-    expect(templateLink).not.toBeNull();
-    expect(templateLink?.textContent?.trim()).toBe('Download template (.csv)');
-    expect(templateLink?.classList.contains('template-download-link')).toBe(true);
-    expect(templateLink?.classList.contains('btn-secondary')).toBe(false);
+    const templateLinksRow = document.querySelector('.template-links-row');
+    expect(templateLinksRow).not.toBeNull();
+    expect(templateLinksRow?.textContent).toContain('.csv');
+    expect(templateLinksRow?.textContent).toContain('.xlsx');
+    expect(templateLinksRow?.querySelectorAll('.template-link').length).toBe(2);
 
     const filePickerRow = document.querySelector('.file-picker-row');
     expect(filePickerRow).not.toBeNull();
@@ -709,7 +731,7 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     expect(harness.sheetsRepo.readAllRows).toHaveBeenCalledWith(
       'valid-token',
       'sheet-1',
-      'en->es',
+      'EN -> ES',
     );
 
     const disconnectedState: ConnectionState = {
@@ -811,6 +833,82 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       const syncSection = document.getElementById('home-sync-section');
       expect(syncSection?.textContent).not.toContain('Google Sheets updated');
       expect(syncSection?.textContent).not.toContain('Check custom tag formatting.');
+    });
+  });
+
+  it('propagates course changes reactively to Settings (Romanization visibility) and Sheets (Fill Romanization, Romanization column, EN -> KO label)', async () => {
+    loadPopupHtmlIntoDocument(document);
+    const harness = createHarness({
+      courses: [KOREAN_COURSE, GERMAN_COURSE],
+      rowsByTab: {
+        'EN -> KO': [{ word: '물', translation: 'water', romanization: 'mul', tags: 'duo' }],
+        'EN -> DE': [{ word: 'Wasser', translation: 'water', romanization: '', tags: 'duo' }],
+      },
+    });
+    const connectedState: ConnectionState = {
+      googleSheetsConnected: true,
+      googleAccessToken: 'valid-token',
+      googleTokenExpiresAt: Date.now() + 3_600_000,
+      googleSpreadsheetId: 'sheet-1',
+      googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+      ankiConnectConnected: false,
+      ankiConnectUrl: 'http://127.0.0.1:8765',
+    };
+    await harness.storageRepo.saveConnectionState(connectedState);
+
+    activeShell = await initPopupShell(document, {
+      storageRepo: harness.storageRepo,
+      duolingoRepo: harness.duolingoRepo,
+      sheetsRepo: harness.sheetsRepo,
+      ankiRepo: harness.ankiRepo,
+      syncService: harness.syncService,
+      sendBackgroundMessage: harness.sendBackgroundMessage,
+    });
+
+    await vi.waitFor(() => {
+      expect(activeShell?.context.getActiveCourse?.()?.id).toBe('DUOLINGO_KO_EN');
+    });
+
+    // Settings tab shows Romanization for non-Roman course (ko) and hides for Roman course (de)
+    (document.getElementById('tab-settings') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      const romSection = document.querySelector('[data-accordion-id="settings.romanization"]') as HTMLElement | null;
+      expect(romSection).not.toBeNull();
+      expect(romSection?.hidden).toBe(false);
+    });
+
+    await activeShell.context.onCourseChanged?.(GERMAN_COURSE);
+    await vi.waitFor(() => {
+      const romSection = document.querySelector('[data-accordion-id="settings.romanization"]') as HTMLElement | null;
+      expect(romSection?.hidden).toBe(true);
+    });
+
+    await activeShell.context.onCourseChanged?.(KOREAN_COURSE);
+    await vi.waitFor(() => {
+      const romSection = document.querySelector('[data-accordion-id="settings.romanization"]') as HTMLElement | null;
+      expect(romSection?.hidden).toBe(false);
+    });
+
+    // Sheets tab displays EN -> KO label, Fill Romanization, and Romanization column for Korean; hides both for German
+    (document.getElementById('tab-spreadsheet') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(document.getElementById('spreadsheet-summary')?.textContent).toContain('EN -> KO');
+      const fillBtn = document.getElementById('btn-fill-romanization') as HTMLButtonElement | null;
+      expect(fillBtn).not.toBeNull();
+      expect(fillBtn?.hidden).toBe(false);
+      expect(document.getElementById('spreadsheet-table')?.querySelector('thead')?.textContent).toContain(
+        'Romanization',
+      );
+    });
+
+    await activeShell.context.onCourseChanged?.(GERMAN_COURSE);
+    await vi.waitFor(() => {
+      expect(document.getElementById('spreadsheet-summary')?.textContent).toContain('EN -> DE');
+      const fillBtn = document.getElementById('btn-fill-romanization') as HTMLButtonElement | null;
+      expect(fillBtn?.hidden ?? true).toBe(true);
+      expect(document.getElementById('spreadsheet-table')?.querySelector('thead')?.textContent).not.toContain(
+        'Romanization',
+      );
     });
   });
 });

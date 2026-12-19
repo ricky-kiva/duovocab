@@ -257,7 +257,9 @@ html.platform-firefox-mobile body {
 .inline-action-link:focus-visible,
 .inline-action-btn:focus-visible,
 .template-download-link:focus-visible,
+.template-link:focus-visible,
 .file-picker-btn:focus-visible,
+.export-order-btn:focus-visible,
 .btn-primary:focus-visible,
 .btn-secondary:focus-visible,
 .btn-danger:focus-visible,
@@ -940,6 +942,15 @@ html.platform-firefox-mobile body {
   width: 100%;
 }
 
+.spreadsheet-actions-row > :only-child {
+  grid-column: 1 / -1;
+}
+
+.spreadsheet-actions-row:has(#btn-fill-romanization[hidden]),
+.spreadsheet-actions-row:has(#btn-fill-romanization.is-hidden) {
+  grid-template-columns: 1fr;
+}
+
 .spreadsheet-actions-row .btn-primary,
 .spreadsheet-actions-row .btn-secondary {
   width: 100%;
@@ -990,6 +1001,81 @@ html.platform-firefox-mobile body {
 .template-download-link:disabled {
   color: var(--color-body-soft);
   cursor: not-allowed;
+}
+
+.template-links-row {
+  display: block;
+  gap: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--color-body-muted);
+}
+
+.template-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--color-macaw);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0;
+  text-transform: none;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.template-link:hover:not(:disabled),
+.template-link:focus-visible {
+  color: var(--color-ink-display);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.template-link:disabled {
+  color: var(--color-body-soft);
+  cursor: not-allowed;
+}
+
+.import-language-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-xs);
+  width: 100%;
+  min-width: 0;
+}
+
+.import-language-combobox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.import-language-combobox .combobox-input {
+  min-height: 38px;
+  padding: 7px 32px 7px 10px;
+  font-size: 13px;
+}
+
+.import-language-combobox .combobox-toggle {
+  right: 3px;
+  width: 26px;
+  height: 26px;
+}
+
+.import-notice {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--color-body-muted);
 }
 
 .file-picker-row {
@@ -1082,6 +1168,59 @@ input[type='file']::file-selector-button:active {
   grid-column: 1 / -1;
 }
 
+.bulk-tag-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-xs);
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+}
+
+.bulk-tag-actions .btn-primary,
+.bulk-tag-actions .btn-secondary,
+.bulk-tag-actions .btn-danger {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 8px;
+  font-size: 12px;
+  letter-spacing: 0.5px;
+  line-height: 1.2;
+  text-align: center;
+}
+
+.tags-cell-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.tags-cell-wrap .spreadsheet-cell-input {
+  flex: 1 1 auto;
+  min-width: 64px;
+}
+
+.tag-chip-duo,
+.tag-chip--readonly {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border: 1px solid #e0b000;
+  border-radius: var(--radius-full);
+  background-color: var(--color-bee);
+  color: var(--color-ink-display);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  cursor: default;
+  user-select: none;
+}
+
 .spreadsheet-table-wrap {
   max-height: 260px;
   overflow: auto;
@@ -1165,6 +1304,19 @@ input[type='file']::file-selector-button:active {
   gap: 4px;
 }
 
+.export-order-btn {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: var(--radius-md);
+  flex-shrink: 0;
+}
+
+.export-order-btn svg {
+  flex-shrink: 0;
+}
+
 /* Mobile Responsive (Firefox Android / narrow viewports) */
 @media (max-width: 480px) {
   html:not(.platform-chrome):not(.platform-firefox),
@@ -1185,6 +1337,12 @@ input[type='file']::file-selector-button:active {
   }
 
   .bulk-tag-form {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 340px) {
+  .import-language-row {
     grid-template-columns: 1fr;
   }
 }
