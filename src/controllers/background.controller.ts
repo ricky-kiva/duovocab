@@ -31,8 +31,10 @@ const GOOGLE_OAUTH_SCOPES =
 const DEFAULT_TOKEN_EXPIRY_SECONDS = 3600;
 
 const DUOLINGO_DNR_RULE_ID = 1;
+const DUOLINGO_DNR_PATCH_RULE_ID = 2;
 const DUOLINGO_LEXEMES_URL_FILTER =
   '||www.duolingo.com/2017-06-30/users/*/courses/*/*/learned-lexemes*';
+const DUOLINGO_USERS_URL_FILTER = '||www.duolingo.com/2017-06-30/users/*';
 
 interface DeclarativeNetRequestApiLike {
   updateSessionRules(options: {
@@ -331,9 +333,33 @@ export async function ensureDuolingoOriginHeaderRule(): Promise<void> {
         resourceTypes: ['xmlhttprequest'],
       },
     },
+    {
+      id: DUOLINGO_DNR_PATCH_RULE_ID,
+      priority: 1,
+      action: {
+        type: 'modifyHeaders',
+        requestHeaders: [
+          {
+            header: 'Origin',
+            operation: 'set',
+            value: 'https://www.duolingo.com',
+          },
+          {
+            header: 'Referer',
+            operation: 'set',
+            value: 'https://www.duolingo.com/learn',
+          },
+        ],
+      },
+      condition: {
+        urlFilter: DUOLINGO_USERS_URL_FILTER,
+        requestMethods: ['patch'],
+        resourceTypes: ['xmlhttprequest'],
+      },
+    },
   ];
   const payload = {
-    removeRuleIds: [DUOLINGO_DNR_RULE_ID],
+    removeRuleIds: [DUOLINGO_DNR_RULE_ID, DUOLINGO_DNR_PATCH_RULE_ID],
     addRules: rules,
   };
 
