@@ -723,11 +723,13 @@ describe('DefaultDuolingoRepository', () => {
     }
   });
 
-  it('falls back to scrapePracticeHubDom when on /practice-hub/words and API schema fails', async () => {
+  it('falls back to scrapePracticeHubDom when on /practice-hub/words and API schema fails for matching course', async () => {
     const jwt = createFakeJwt({ sub: '888' });
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({ currentCourse: { fromLanguage: 'en', learningLanguage: 'ko' } }),
+      )
       .mockResolvedValueOnce(jsonResponse({ unexpected: 'shape' }, 200));
     document.body.innerHTML = `
       <main>
@@ -759,7 +761,9 @@ describe('DefaultDuolingoRepository', () => {
     const jwt = createFakeJwt({ sub: '888' });
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({ currentCourse: { fromLanguage: 'en', learningLanguage: 'ko' } }),
+      )
       .mockResolvedValueOnce(jsonResponse({ unexpected: 'shape' }, 200));
     const sendOrder: number[] = [];
     const tabsSendMessage = vi.fn(async (tabId: number) => {
@@ -875,10 +879,13 @@ describe('DefaultDuolingoRepository', () => {
     });
   });
 
-  it('falls back to /practice-hub/words DOM when API returns HTTP 200 with empty learnedLexemes', async () => {
+  it('falls back to /practice-hub/words DOM when API returns HTTP 200 with empty learnedLexemes for matching course', async () => {
     const jwt = createFakeJwt({ sub: '888' });
     const fetchMock = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ currentCourse: { fromLanguage: 'en', learningLanguage: 'ko' } }),
+      )
       .mockResolvedValue(
         jsonResponse({
           learnedLexemes: [],
@@ -986,11 +993,16 @@ describe('duolingo.content.ts bridge', () => {
     });
   });
 
-  it('handles DUOVOCAB_FETCH_LEXEMES with DOM fallback on /practice-hub/words when API schema fails', async () => {
+  it('handles DUOVOCAB_FETCH_LEXEMES with DOM fallback on /practice-hub/words when API schema fails for matching course', async () => {
     const jwt = createFakeJwt({ sub: '321' });
     const fetchMock = vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [{ id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' }],
+        }),
+      )
       .mockResolvedValueOnce(jsonResponse({ brokenSchema: true }, 200));
     document.body.innerHTML = `
       <main>
@@ -1157,17 +1169,58 @@ describe('duolingo.content.ts bridge', () => {
       },
     );
 
+    expect('ok' in response && response.ok).toBe(false);
+    if ('ok' in response && !response.ok) {
+      expect(response.authenticated).toBe(true);
+      expect(response.error).toContain('en->de');
+      expect(response.error).toContain('en->ko');
+    }
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('?fields=id,currentCourseId,courses,currentCourse'),
+      expect.anything(),
+    );
+  });
+
+  it('fails closed and does NOT scrape /practice-hub/words DOM when currentCourse cannot be determined', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // user context fails with HTTP 500 -> currentCoursePair is null
+      .mockResolvedValueOnce(jsonResponse({ error: 'server error' }, 500))
+      // lexemes API returns empty
+      .mockResolvedValueOnce(jsonResponse({ learnedLexemes: [], pagination: { nextStartIndex: null } }))
+      .mockResolvedValueOnce(jsonResponse({ learnedLexemes: [], pagination: { nextStartIndex: null } }));
+
+    document.body.innerHTML = `
+      <main>
+        <ul>
+          <li class="_2g-qq"><div><h3>하얀색</h3><p>white</p></div></li>
+        </ul>
+      </main>
+    `;
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'de',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        doc: document,
+        pathname: '/practice-hub/words',
+      },
+    );
+
     expect(response).toEqual({
       ok: true,
       source: 'api',
       lexemes: [],
     });
-    // Verify we used nested pathSectioned fields query without unsupported `skills` field
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      expect.not.stringContaining(',skills'),
-      expect.anything(),
-    );
   });
 
   it('returns API error instead of empty DOM success when API returns HTTP 404 and /practice-hub/words DOM yields 0 words', async () => {

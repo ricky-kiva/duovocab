@@ -3,8 +3,10 @@ import {
   DuolingoAuthError,
   extractJwtFromCookieString,
   extractUserIdFromJwt,
+  fetchCourseContextDirect,
   fetchCourseLexemesWithContext,
   fetchUserAndCoursesDirect,
+  formatCourseMismatchError,
   scrapePracticeHubDom,
   type DuolingoAuthResponse,
   type DuolingoContentRequest,
@@ -87,30 +89,61 @@ export async function handleDuolingoContentMessage(
     };
   }
 
+  const fetchFn = deps.fetchFn ?? globalThis.fetch;
+  let currentCoursePair: { readonly fromLanguage: string; readonly learningLanguage: string } | null =
+    null;
+
   try {
-    const { lexemes, currentCoursePair } = await fetchCourseLexemesWithContext(
+    const context = await fetchCourseContextDirect(
+      userId,
+      request.fromLanguage,
+      request.learningLanguage,
+      {
+        fetchFn,
+        jwtToken,
+      },
+    );
+    currentCoursePair = context.currentCoursePair;
+
+    const { lexemes } = await fetchCourseLexemesWithContext(
       userId,
       request.fromLanguage,
       request.learningLanguage,
       {
         jwtToken,
+        progressedSkills: context.skills,
         fetchFn: deps.fetchFn,
         sleep: deps.sleep,
         random: deps.random,
       },
     );
-    if (
-      lexemes.length === 0 &&
-      doc &&
-      pathname.includes('/practice-hub/words') &&
-      doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
-    ) {
-      const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
-      if (scraped.length > 0) {
+    if (lexemes.length === 0) {
+      if (
+        doc &&
+        pathname.includes('/practice-hub/words') &&
+        doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
+      ) {
+        const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
+        if (scraped.length > 0) {
+          return {
+            ok: true,
+            lexemes: scraped,
+            source: 'dom',
+          };
+        }
+      }
+      if (
+        currentCoursePair !== null &&
+        !doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
+      ) {
         return {
-          ok: true,
-          lexemes: scraped,
-          source: 'dom',
+          ok: false,
+          authenticated: true,
+          error: formatCourseMismatchError(
+            request.fromLanguage,
+            request.learningLanguage,
+            currentCoursePair,
+          ),
         };
       }
     }
@@ -128,7 +161,11 @@ export async function handleDuolingoContentMessage(
       };
     }
 
-    if (doc && pathname.includes('/practice-hub/words')) {
+    if (
+      doc &&
+      pathname.includes('/practice-hub/words') &&
+      doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
+    ) {
       const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
       if (scraped.length > 0) {
         return {

@@ -693,30 +693,56 @@ export interface CourseLexemesWithContext {
 function extractCurrentCoursePair(
   body: unknown,
 ): { readonly fromLanguage: string; readonly learningLanguage: string } | null {
-  if (!isRecord(body) || !isRecord(body.currentCourse)) {
+  if (!isRecord(body)) {
     return null;
   }
-  const fromLanguage =
-    typeof body.currentCourse.fromLanguage === 'string'
-      ? body.currentCourse.fromLanguage.trim().toLowerCase()
-      : '';
-  const learningLanguage =
-    typeof body.currentCourse.learningLanguage === 'string'
-      ? body.currentCourse.learningLanguage.trim().toLowerCase()
-      : '';
-  if (!fromLanguage || !learningLanguage) {
-    return null;
+  if (isRecord(body.currentCourse)) {
+    const fromLanguage =
+      typeof body.currentCourse.fromLanguage === 'string'
+        ? body.currentCourse.fromLanguage.trim().toLowerCase()
+        : '';
+    const learningLanguage =
+      typeof body.currentCourse.learningLanguage === 'string'
+        ? body.currentCourse.learningLanguage.trim().toLowerCase()
+        : '';
+    if (fromLanguage && learningLanguage) {
+      return { fromLanguage, learningLanguage };
+    }
   }
-  return { fromLanguage, learningLanguage };
+  const currentCourseId =
+    typeof body.currentCourseId === 'string' ? body.currentCourseId.trim() : '';
+  if (currentCourseId && Array.isArray(body.courses)) {
+    for (const course of body.courses) {
+      if (!isRecord(course)) {
+        continue;
+      }
+      if (typeof course.id === 'string' && course.id.trim() === currentCourseId) {
+        const fromLanguage =
+          typeof course.fromLanguage === 'string' ? course.fromLanguage.trim().toLowerCase() : '';
+        const learningLanguage =
+          typeof course.learningLanguage === 'string'
+            ? course.learningLanguage.trim().toLowerCase()
+            : '';
+        if (fromLanguage && learningLanguage) {
+          return { fromLanguage, learningLanguage };
+        }
+      }
+    }
+  }
+  return null;
 }
 
+/**
+ * Fail-closed course match check: DOM scraping is only permitted when the active
+ * Duolingo course pair is positively confirmed to match the requested course.
+ */
 export function doesCoursePairMatch(
   pair: { readonly fromLanguage: string; readonly learningLanguage: string } | null,
   fromLanguage: string,
   learningLanguage: string,
 ): boolean {
   if (pair === null) {
-    return true;
+    return false;
   }
   return (
     pair.fromLanguage === fromLanguage.trim().toLowerCase() &&
@@ -724,7 +750,15 @@ export function doesCoursePairMatch(
   );
 }
 
-async function fetchCourseContextDirect(
+export function formatCourseMismatchError(
+  requestedFrom: string,
+  requestedLearning: string,
+  activePair: { readonly fromLanguage: string; readonly learningLanguage: string },
+): string {
+  return `Selected course (${requestedFrom}->${requestedLearning}) does not match your active Duolingo course (${activePair.fromLanguage}->${activePair.learningLanguage}), and Duolingo API returned no words for it. Switch to ${requestedFrom}->${requestedLearning} on duolingo.com and retry.`;
+}
+
+export async function fetchCourseContextDirect(
   userId: string,
   fromLanguage: string,
   learningLanguage: string,
@@ -741,10 +775,10 @@ async function fetchCourseContextDirect(
     readonly learningLanguage: string;
   } | null;
 }> {
-  // Match Duolingo's nested pathSectioned fields query without unsupported `skills` field.
+  // Request top-level user course fields without fragile nested `{...}` selectors.
   const url =
     `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(userId)}` +
-    `?fields=currentCourse{fromLanguage,learningLanguage,pathSectioned{units{levels{finishedLevels,finishedSessions,pathLevelClientData{skillId,skillIds},pathLevelMetadata{skillId}}}}}`;
+    `?fields=id,currentCourseId,courses,currentCourse`;
   const cleanJwt = opts.jwtToken?.trim();
   const init: RequestInit = cleanJwt
     ? {
@@ -1333,40 +1367,68 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
         random: opts?.random ?? this.deps.random,
       };
 
+      const fetchFn = mergedOpts.fetchFn ?? globalThis.fetch;
+      let contextPair: { readonly fromLanguage: string; readonly learningLanguage: string } | null =
+        null;
+
       try {
-        const { lexemes, currentCoursePair } = await fetchCourseLexemesWithContext(
+        const context = await fetchCourseContextDirect(
           auth.userId,
           fromLanguage,
           learningLanguage,
-          mergedOpts,
+          {
+            fetchFn,
+            jwtToken: mergedOpts.jwtToken,
+            timeoutMs: mergedOpts.timeoutMs,
+            signal: mergedOpts.signal,
+          },
         );
-        if (lexemes.length === 0 && doesCoursePairMatch(currentCoursePair, fromLanguage, learningLanguage)) {
-          const doc = this.getDocument();
-          if (doc && this.isPracticeHubWordsPage()) {
-            const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
-            if (scraped.length > 0) {
-              return {
-                ok: true,
-                lexemes: scraped,
-                source: 'dom',
-              };
+        contextPair = context.currentCoursePair;
+
+        const { lexemes } = await fetchCourseLexemesWithContext(
+          auth.userId,
+          fromLanguage,
+          learningLanguage,
+          {
+            ...mergedOpts,
+            progressedSkills: opts?.progressedSkills ?? context.skills,
+          },
+        );
+        if (lexemes.length === 0) {
+          if (doesCoursePairMatch(contextPair, fromLanguage, learningLanguage)) {
+            const doc = this.getDocument();
+            if (doc && this.isPracticeHubWordsPage()) {
+              const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
+              if (scraped.length > 0) {
+                return {
+                  ok: true,
+                  lexemes: scraped,
+                  source: 'dom',
+                };
+              }
             }
-          }
-          if (!canUseTabFirst) {
-            const tabResponse = await this.sendMessageToOpenDuolingoTab({
-              type: 'DUOVOCAB_FETCH_LEXEMES',
-              fromLanguage,
-              learningLanguage,
-              userId: auth.userId,
-              jwtToken: auth.jwtToken,
-            });
-            if (
-              isDuolingoLexemesResponse(tabResponse) &&
-              tabResponse.ok &&
-              tabResponse.lexemes.length > 0
-            ) {
-              return tabResponse;
+            if (!canUseTabFirst) {
+              const tabResponse = await this.sendMessageToOpenDuolingoTab({
+                type: 'DUOVOCAB_FETCH_LEXEMES',
+                fromLanguage,
+                learningLanguage,
+                userId: auth.userId,
+                jwtToken: auth.jwtToken,
+              });
+              if (
+                isDuolingoLexemesResponse(tabResponse) &&
+                tabResponse.ok &&
+                tabResponse.lexemes.length > 0
+              ) {
+                return tabResponse;
+              }
             }
+          } else if (contextPair !== null) {
+            return {
+              ok: false,
+              authenticated: true,
+              error: formatCourseMismatchError(fromLanguage, learningLanguage, contextPair),
+            };
           }
         }
         return {
@@ -1395,27 +1457,29 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
           };
         }
 
-        const doc = this.getDocument();
-        if (doc && this.isPracticeHubWordsPage()) {
-          const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
-          if (scraped.length > 0) {
-            return {
-              ok: true,
-              lexemes: scraped,
-              source: 'dom',
-            };
+        if (doesCoursePairMatch(contextPair, fromLanguage, learningLanguage)) {
+          const doc = this.getDocument();
+          if (doc && this.isPracticeHubWordsPage()) {
+            const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
+            if (scraped.length > 0) {
+              return {
+                ok: true,
+                lexemes: scraped,
+                source: 'dom',
+              };
+            }
           }
-        }
 
-        const tabResponse = await this.sendMessageToOpenDuolingoTab({
-          type: 'DUOVOCAB_FETCH_LEXEMES',
-          fromLanguage,
-          learningLanguage,
-          userId: auth.userId,
-          jwtToken: auth.jwtToken,
-        });
-        if (isDuolingoLexemesResponse(tabResponse) && (tabResponse.ok || !tabResponse.authenticated)) {
-          return tabResponse;
+          const tabResponse = await this.sendMessageToOpenDuolingoTab({
+            type: 'DUOVOCAB_FETCH_LEXEMES',
+            fromLanguage,
+            learningLanguage,
+            userId: auth.userId,
+            jwtToken: auth.jwtToken,
+          });
+          if (isDuolingoLexemesResponse(tabResponse) && (tabResponse.ok || !tabResponse.authenticated)) {
+            return tabResponse;
+          }
         }
 
         return {
