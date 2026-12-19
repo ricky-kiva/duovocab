@@ -281,7 +281,7 @@ export class HomeController {
           activeCourse,
           settings,
           connections,
-          accordionStates,
+          accordionStates: { ...accordionStates, ...this.state.accordionStates },
           error: undefined,
         });
         await this.ctx.onCourseChanged?.(activeCourse);
@@ -298,7 +298,7 @@ export class HomeController {
           activeCourse: null,
           settings,
           connections,
-          accordionStates,
+          accordionStates: { ...accordionStates, ...this.state.accordionStates },
           error: undefined,
         });
         await this.ctx.onCourseChanged?.(null);

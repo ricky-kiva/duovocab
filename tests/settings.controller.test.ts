@@ -11,7 +11,7 @@ import {
 import { SettingsController } from '../src/controllers/settings.controller';
 import { createSettingsView } from '../src/ui/views/settings.view';
 import { initPopupShell } from '../src/ui/popup';
-import type { ConnectionState } from '../src/models/settings';
+import { DEFAULT_GOOGLE_CLIENT_ID, type ConnectionState } from '../src/models/settings';
 import type { BackgroundRequest, OperationStatus } from '../src/models/sync';
 import type { AnkiRepository } from '../src/repositories/anki.repo';
 import type {
@@ -278,8 +278,32 @@ describe('background.controller', () => {
     );
     expect(missingClient).toEqual({
       ok: false,
-      error: expect.stringMatching(/Client ID/i),
+      error: 'Google OAuth Client ID is not configured.',
     });
+
+    const launchWithDefault = vi.fn(
+      async (details: { url: string; interactive: boolean }) => {
+        void details;
+        return 'https://ext-id.chromiumapp.org/#access_token=tok-default&expires_in=3600';
+      },
+    );
+    const defaultClientRes = await handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: '   ' },
+      {
+        identityApi: {
+          getRedirectURL: () => 'https://ext-id.chromiumapp.org/',
+          launchWebAuthFlow: launchWithDefault,
+        },
+        now: () => 1_000_000,
+      },
+    );
+    expect(defaultClientRes).toEqual({
+      ok: true,
+      accessToken: 'tok-default',
+      expiresAt: 1_000_000 + 3600 * 1000,
+    });
+    const usedUrl = new URL(launchWithDefault.mock.calls[0]?.[0]?.url ?? '');
+    expect(usedUrl.searchParams.get('client_id')).toBe(DEFAULT_GOOGLE_CLIENT_ID);
 
     const flowRejected = await handleBackgroundRequest(
       { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-1' },

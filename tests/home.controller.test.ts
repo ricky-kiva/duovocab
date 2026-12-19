@@ -1109,4 +1109,70 @@ describe('HomeController & HomeView', () => {
     expect(savedConn.googleSheetTabs).toEqual({ 'en->ko': 77 });
     expect(h.connectionChanges.at(-1)?.googleSpreadsheetId).toBe('sheet-id-1');
   });
+
+  it('closes course combobox on focusout outside combobox but stays open when moving focus inside', async () => {
+    const h = await createTestHarness();
+    const container = document.createElement('div');
+    const outsideBtn = document.createElement('button');
+    outsideBtn.type = 'button';
+    document.body.append(container, outsideBtn);
+
+    const view = createHomeView(h.ctx, h.controllerOpts);
+    view.mount(container);
+    await flushMicrotasks();
+
+    const combobox = container.querySelector('.combobox') as HTMLElement;
+    const input = container.querySelector('#course-combobox-input') as HTMLInputElement;
+    const toggle = container.querySelector('.combobox-toggle') as HTMLButtonElement;
+    const listbox = container.querySelector('#course-combobox-listbox') as HTMLElement;
+
+    input.focus();
+    expect(listbox.hidden).toBe(false);
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+
+    // Moving focus to the toggle inside .combobox keeps dropdown open
+    combobox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: toggle }));
+    expect(listbox.hidden).toBe(false);
+
+    // Tabbing outside .combobox closes dropdown
+    combobox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }));
+    expect(listbox.hidden).toBe(true);
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+
+    // Listener is cleaned up on unmount
+    outsideBtn.focus();
+    input.focus();
+    expect(listbox.hidden).toBe(false);
+    view.unmount();
+    container.remove();
+    outsideBtn.remove();
+  });
+
+  it('init() preserves accordion states toggled while Duolingo auth check is still pending', async () => {
+    let resolveAuth!: (value: DuolingoAuthResponse) => void;
+    const authPromise = new Promise<DuolingoAuthResponse>((resolve) => {
+      resolveAuth = resolve;
+    });
+
+    const h = await createTestHarness({
+      accordionStates: { 'home.export': true },
+    });
+    h.sendBackgroundMock.mockImplementationOnce(async () => authPromise);
+
+    const ctrl = new HomeController(h.ctx, h.controllerOpts);
+    const initPromise = ctrl.init();
+    await flushMicrotasks();
+
+    await ctrl.setAccordionState('home.export', false);
+    expect(ctrl.getState().accordionStates['home.export']).toBe(false);
+
+    resolveAuth({
+      authenticated: true,
+      userId: 'user-1',
+      courses: [KOREAN_COURSE],
+    });
+    await initPromise;
+
+    expect(ctrl.getState().accordionStates['home.export']).toBe(false);
+  });
 });

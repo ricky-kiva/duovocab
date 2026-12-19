@@ -697,12 +697,23 @@ export function createHomeView(
         }
         closeCombobox(controller.getState());
       };
+      const onComboboxFocusOut = (event: FocusEvent): void => {
+        if (!comboOpen) {
+          return;
+        }
+        const nextFocus = event.relatedTarget as Node | null;
+        if (nextFocus && combobox.contains(nextFocus)) {
+          return;
+        }
+        closeCombobox(controller.getState());
+      };
 
       comboboxInput.addEventListener('focus', onInputFocus);
       comboboxInput.addEventListener('click', onInputClick);
       comboboxInput.addEventListener('input', onInputChange);
       comboboxInput.addEventListener('keydown', onInputKeydown);
       comboboxToggle.addEventListener('click', onToggleClick);
+      combobox.addEventListener('focusout', onComboboxFocusOut);
       doc.addEventListener('mousedown', onDocumentMouseDown);
       cleanupListeners.push(() => {
         comboboxInput.removeEventListener('focus', onInputFocus);
@@ -710,6 +721,7 @@ export function createHomeView(
         comboboxInput.removeEventListener('input', onInputChange);
         comboboxInput.removeEventListener('keydown', onInputKeydown);
         comboboxToggle.removeEventListener('click', onToggleClick);
+        combobox.removeEventListener('focusout', onComboboxFocusOut);
         doc.removeEventListener('mousedown', onDocumentMouseDown);
       });
 

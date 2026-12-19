@@ -1,3 +1,4 @@
+import { DEFAULT_GOOGLE_CLIENT_ID } from '../models/settings';
 import type { BackgroundGoogleAuthResponse, BackgroundRequest } from '../models/sync';
 import {
   DefaultDuolingoRepository,
@@ -65,11 +66,6 @@ interface BackgroundGlobalShape {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function resolveEnvClientId(): string {
-  const env = (import.meta as unknown as { readonly env?: { readonly VITE_GOOGLE_CLIENT_ID?: string } }).env;
-  return typeof env?.VITE_GOOGLE_CLIENT_ID === 'string' ? env.VITE_GOOGLE_CLIENT_ID.trim() : '';
 }
 
 function getDefaultIdentityApi(): IdentityApiLike | null {
@@ -225,12 +221,13 @@ async function handleGoogleAuthRequest(
   request: Extract<BackgroundRequest, { readonly type: 'DUOVOCAB_GOOGLE_AUTH' }>,
   deps: BackgroundHandlerDeps,
 ): Promise<BackgroundGoogleAuthResponse> {
-  const effectiveClientId =
-    request.clientId.trim() || deps.defaultClientId?.trim() || resolveEnvClientId();
+  const fallbackClientId =
+    deps.defaultClientId !== undefined ? deps.defaultClientId.trim() : DEFAULT_GOOGLE_CLIENT_ID;
+  const effectiveClientId = request.clientId.trim() || fallbackClientId;
   if (!effectiveClientId) {
     return {
       ok: false,
-      error: 'Google OAuth Client ID is not configured. Add your Client ID in Settings.',
+      error: 'Google OAuth Client ID is not configured.',
     };
   }
 
