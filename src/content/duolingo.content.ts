@@ -84,6 +84,16 @@ export async function handleDuolingoContentMessage(
         random: deps.random,
       },
     );
+    if (lexemes.length === 0 && doc && pathname.includes('/practice-hub/words')) {
+      const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
+      if (scraped.length > 0) {
+        return {
+          ok: true,
+          lexemes: scraped,
+          source: 'dom',
+        };
+      }
+    }
     return {
       ok: true,
       lexemes,
