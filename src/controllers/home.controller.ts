@@ -12,6 +12,7 @@ import type {
   CourseSyncCache,
 } from '../models/sync';
 import {
+  buildLanguageDeckTitle,
   computeEntryContentHash,
   deduplicateLexemes,
   normalizeWordKey,
@@ -31,7 +32,10 @@ import {
   buildXlsxExport,
   type ExportResult,
 } from '../services/export.service';
-import { formatVocabRomanization } from '../services/romanize.service';
+import {
+  formatVocabRomanization,
+  shouldIncludeRomanizationColumn,
+} from '../services/romanize.service';
 import { parseSpreadsheetRows } from '../services/spreadsheet.service';
 import { buildMergedEntriesAndDiff } from '../services/sync.service';
 import type { ControllerContext } from './types';
@@ -105,6 +109,13 @@ function resolveCourseKey(
     return `${settings.selectedFromLanguage}->${settings.selectedLearningLanguage}`;
   }
   return null;
+}
+
+function resolveFromLanguage(
+  course: DuolingoCourse | null,
+  settings: AppSettings,
+): string | undefined {
+  return course?.fromLanguage ?? settings.selectedFromLanguage;
 }
 
 function resolveLearningLanguage(
@@ -645,9 +656,12 @@ export class HomeController {
       if (!word) {
         continue;
       }
-      const romanization = settings.disableRomanization
-        ? ''
-        : formatVocabRomanization(word, settings, learningLanguage);
+      const romanization = shouldIncludeRomanizationColumn(
+        learningLanguage,
+        settings.disableRomanization,
+      )
+        ? formatVocabRomanization(word, settings, learningLanguage)
+        : '';
       const tags = ['duo'] as const;
 
       entries.push({
@@ -742,9 +756,15 @@ export class HomeController {
         exportEntries = this.buildDuolingoOnlyEntries(lexemes, settings, learningLanguage);
       }
 
+      const fromLanguage = resolveFromLanguage(this.state.activeCourse, settings);
       const exportOptions = {
-        deckTitle: settings.ankiDeckTitle,
-        includeRomanization: !settings.disableRomanization,
+        deckTitle: buildLanguageDeckTitle(settings.ankiDeckTitle, learningLanguage),
+        includeRomanization: shouldIncludeRomanizationColumn(
+          learningLanguage,
+          settings.disableRomanization,
+        ),
+        ...(fromLanguage ? { fromLanguage } : {}),
+        ...(learningLanguage ? { learningLanguage } : {}),
       };
 
       let result: ExportResult;
