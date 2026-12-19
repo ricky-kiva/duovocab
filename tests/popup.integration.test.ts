@@ -314,7 +314,7 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     }
   });
 
-  it('mounts Home with searchable combobox, 2-col connections, shorter Sheets notice, and 2-col export buttons in CSV/XLSX/APKG order', async () => {
+  it('mounts Home with Sheets tab text, flagged searchable combobox, 2-col connections, shorter Sheets notice, and 2-col export buttons with APKG (Anki) star', async () => {
     loadPopupHtmlIntoDocument(document);
     const harness = createHarness();
 
@@ -328,7 +328,9 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     });
 
     expect(activeShell.getActiveTab()).toBe('home');
-    expect((document.getElementById('tab-spreadsheet') as HTMLButtonElement).hidden).toBe(true);
+    const tabSpreadsheet = document.getElementById('tab-spreadsheet') as HTMLButtonElement;
+    expect(tabSpreadsheet.hidden).toBe(true);
+    expect(tabSpreadsheet.textContent?.trim()).toBe('Sheets');
 
     await vi.waitFor(() => {
       const chooser = document.getElementById('language-chooser');
@@ -336,12 +338,22 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(chooser?.hidden).toBe(false);
     });
 
-    // Searchable combobox replaces course chip buttons
-    expect(document.querySelector('[role="combobox"]')).not.toBeNull();
+    // Searchable combobox displays course flag emojis in options and selected input
+    const comboInput = document.querySelector('[role="combobox"]') as HTMLInputElement | null;
+    expect(comboInput).not.toBeNull();
+    comboInput!.focus();
+    const initialOptions = Array.from(document.querySelectorAll('[role="option"]')).map(
+      (el) => el.textContent ?? '',
+    );
+    expect(initialOptions.some((text) => text.includes('🇰🇷') && text.includes('Korean'))).toBe(true);
+    expect(initialOptions.some((text) => text.includes('🇪🇸') && text.includes('Spanish'))).toBe(true);
+
     selectCourseFromCombobox(document, 'span', 'Spanish');
     await vi.waitFor(() => {
       expect(activeShell?.context.getActiveCourse?.()?.id).toBe('DUOLINGO_ES_EN');
     });
+    expect(comboInput?.value).toContain('🇪🇸');
+    expect(comboInput?.value).toContain('Spanish');
 
     // Logged-out banner hidden
     expect(document.getElementById('logged-out-banner')?.hidden).toBe(true);
@@ -371,6 +383,16 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     for (const btn of exportButtons) {
       expect(btn.textContent?.toUpperCase()).not.toContain('EXPORT');
     }
+
+    // APKG button uses star icon (not cube/box) and "APKG" + smaller ".export-btn-sublabel" "(Anki)"
+    const apkgBtn = exportButtons.find((btn) => btn.dataset.format === 'apkg')!;
+    expect(apkgBtn.getAttribute('aria-label')).toBe('Export APKG (Anki)');
+    expect(apkgBtn.textContent).toContain('APKG');
+    const apkgSublabel = apkgBtn.querySelector('.export-btn-sublabel');
+    expect(apkgSublabel?.textContent?.trim()).toBe('(Anki)');
+    const apkgSvg = apkgBtn.querySelector('svg');
+    expect(apkgSvg).not.toBeNull();
+    expect(apkgSvg?.innerHTML).not.toContain('M21 16V8');
   });
 
   it('shows Anki Setup Guide only after clicking Connect Anki and connection fails', async () => {
@@ -487,6 +509,33 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       document.querySelectorAll('#export-options-list > li[data-format]'),
     ).map((li) => (li as HTMLElement).dataset.format);
     expect(formatOrder).toEqual(['csv', 'xlsx', 'apkg', 'tsv']);
+
+    // Accounts disconnect buttons use Title Case labels and .btn-title-case
+    const connectedState: ConnectionState = {
+      googleSheetsConnected: true,
+      googleAccessToken: 'valid-token',
+      googleTokenExpiresAt: Date.now() + 3_600_000,
+      googleSpreadsheetId: 'sheet-1',
+      googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+      ankiConnectConnected: true,
+      ankiConnectUrl: 'http://127.0.0.1:8765',
+    };
+    await harness.storageRepo.saveConnectionState(connectedState);
+    await activeShell.context.onConnectionsChanged(connectedState);
+
+    (document.getElementById('tab-home') as HTMLButtonElement).click();
+    (document.getElementById('tab-settings') as HTMLButtonElement).click();
+
+    await vi.waitFor(() => {
+      const disconnectGoogle = document.getElementById('btn-disconnect-google') as HTMLButtonElement | null;
+      const disconnectAnki = document.getElementById('btn-disconnect-anki') as HTMLButtonElement | null;
+      expect(disconnectGoogle?.hidden).toBe(false);
+      expect(disconnectAnki?.hidden).toBe(false);
+      expect(disconnectGoogle?.textContent?.trim()).toBe('Disconnect Google Sheets');
+      expect(disconnectAnki?.textContent?.trim()).toBe('Disconnect Anki');
+      expect(disconnectGoogle?.classList.contains('btn-title-case')).toBe(true);
+      expect(disconnectAnki?.classList.contains('btn-title-case')).toBe(true);
+    });
   });
 
   it('persists independent accordion states across Home, Spreadsheet, and Settings tabs', async () => {
@@ -629,6 +678,28 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       const wordInput = table?.querySelector('input[data-field="word"]') as HTMLInputElement | null;
       expect(wordInput?.value).toBe('agua');
     });
+
+    // Side-by-side actions row, plain template link, inline file extensions, and space-between meta row
+    const actionsRow = document.querySelector('.spreadsheet-actions-row');
+    expect(actionsRow).not.toBeNull();
+    expect(actionsRow?.contains(document.getElementById('btn-sanitize'))).toBe(true);
+    expect(actionsRow?.contains(document.getElementById('btn-fill-romanization'))).toBe(true);
+
+    const templateLink = document.getElementById('btn-download-template') as HTMLButtonElement | null;
+    expect(templateLink).not.toBeNull();
+    expect(templateLink?.textContent?.trim()).toBe('Download template (.csv)');
+    expect(templateLink?.classList.contains('template-download-link')).toBe(true);
+    expect(templateLink?.classList.contains('btn-secondary')).toBe(false);
+
+    const filePickerRow = document.querySelector('.file-picker-row');
+    expect(filePickerRow).not.toBeNull();
+    expect(filePickerRow?.contains(document.getElementById('input-import-file'))).toBe(true);
+    expect(filePickerRow?.querySelector('.file-picker-exts')?.textContent).toContain('.csv, .tsv, .xlsx, .xls');
+
+    const metaRow = document.querySelector('.spreadsheet-meta-row');
+    expect(metaRow).not.toBeNull();
+    expect(metaRow?.contains(document.getElementById('spreadsheet-summary'))).toBe(true);
+    expect(metaRow?.contains(document.getElementById('link-open-sheet'))).toBe(true);
 
     expect(harness.sheetsRepo.readAllRows).toHaveBeenCalledWith(
       'valid-token',
