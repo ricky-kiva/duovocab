@@ -338,21 +338,26 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(chooser?.hidden).toBe(false);
     });
 
-    // Searchable combobox displays course flag emojis in options and selected input
+    // Searchable combobox displays inline SVG flags in options and beside clean selected input
     const comboInput = document.querySelector('[role="combobox"]') as HTMLInputElement | null;
     expect(comboInput).not.toBeNull();
     comboInput!.focus();
-    const initialOptions = Array.from(document.querySelectorAll('[role="option"]')).map(
-      (el) => el.textContent ?? '',
-    );
-    expect(initialOptions.some((text) => text.includes('🇰🇷') && text.includes('Korean'))).toBe(true);
-    expect(initialOptions.some((text) => text.includes('🇪🇸') && text.includes('Spanish'))).toBe(true);
+    const initialOptions = Array.from(document.querySelectorAll('[role="option"]'));
+    const koOption = initialOptions.find((el) => el.textContent?.includes('Korean'));
+    const esOption = initialOptions.find((el) => el.textContent?.includes('Spanish'));
+    expect(koOption?.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('ko');
+    expect(koOption?.textContent).not.toContain('🇰🇷');
+    expect(esOption?.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('es');
+    expect(esOption?.textContent).not.toContain('🇪🇸');
 
     selectCourseFromCombobox(document, 'span', 'Spanish');
     await vi.waitFor(() => {
       expect(activeShell?.context.getActiveCourse?.()?.id).toBe('DUOLINGO_ES_EN');
     });
-    expect(comboInput?.value).toContain('🇪🇸');
+    expect(
+      document.querySelector('.combobox-selected-flag svg.course-flag-icon')?.getAttribute('data-flag-code'),
+    ).toBe('es');
+    expect(comboInput?.value).not.toContain('🇪🇸');
     expect(comboInput?.value).toContain('Spanish');
 
     // Logged-out banner hidden

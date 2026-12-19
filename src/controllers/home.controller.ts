@@ -497,12 +497,21 @@ export class HomeController {
   private async fetchActiveCourseLexemes(
     course: DuolingoCourse | null,
     settings: AppSettings,
-  ): Promise<{ readonly lexemes: readonly DuolingoLexeme[]; readonly duolingoCheckSkipped: boolean }> {
+  ): Promise<{
+    readonly lexemes: readonly DuolingoLexeme[];
+    readonly duolingoCheckSkipped: boolean;
+    readonly skipReason?: string;
+    readonly warning?: string;
+  }> {
     const fromLanguage = course?.fromLanguage ?? settings.selectedFromLanguage;
     const learningLanguage = course?.learningLanguage ?? settings.selectedLearningLanguage;
 
     if (!this.state.authenticated || !fromLanguage || !learningLanguage) {
-      return { lexemes: [], duolingoCheckSkipped: true };
+      return {
+        lexemes: [],
+        duolingoCheckSkipped: true,
+        ...(this.state.authMessage ? { skipReason: this.state.authMessage } : {}),
+      };
     }
 
     const response = await this.ctx.sendBackgroundMessage<DuolingoLexemesResponse>({
@@ -512,7 +521,11 @@ export class HomeController {
     });
 
     if (response.ok) {
-      return { lexemes: response.lexemes, duolingoCheckSkipped: false };
+      return {
+        lexemes: response.lexemes,
+        duolingoCheckSkipped: false,
+        ...(response.warning !== undefined ? { warning: response.warning } : {}),
+      };
     }
 
     if (!response.authenticated) {
@@ -520,7 +533,11 @@ export class HomeController {
         authenticated: false,
         authMessage: response.error,
       });
-      return { lexemes: [], duolingoCheckSkipped: true };
+      return {
+        lexemes: [],
+        duolingoCheckSkipped: true,
+        ...(response.error ? { skipReason: response.error } : {}),
+      };
     }
 
     throw new Error(response.error || 'Failed to fetch Duolingo learned vocabulary.');
@@ -553,10 +570,8 @@ export class HomeController {
       }
 
       connections = await this.ensureFreshGoogleConnection(connections);
-      const { lexemes, duolingoCheckSkipped } = await this.fetchActiveCourseLexemes(
-        this.state.activeCourse,
-        settings,
-      );
+      const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
+        await this.fetchActiveCourseLexemes(this.state.activeCourse, settings);
 
       const result = await this.ctx.syncService.sync({
         courseKey,
@@ -565,6 +580,7 @@ export class HomeController {
         settings,
         connections,
         duolingoCheckSkipped,
+        ...(skipReason ? { duolingoSkipReason: skipReason } : {}),
       });
 
       const latestConnections = await this.ctx.storageRepo.getConnectionState();
@@ -591,7 +607,7 @@ export class HomeController {
         settings,
         connections: latestConnections,
         syncStatusMessage,
-        warnings: result.warnings,
+        warnings: fetchWarning ? [fetchWarning, ...result.warnings] : result.warnings,
         error: undefined,
       });
       this.setLoading(false, undefined, '');

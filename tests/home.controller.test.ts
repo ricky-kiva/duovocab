@@ -319,7 +319,11 @@ describe('HomeController & HomeView', () => {
       expect(input.getAttribute('role')).toBe('combobox');
       expect(input.getAttribute('aria-autocomplete')).toBe('list');
       expect(input.getAttribute('aria-expanded')).toBe('false');
-      expect(input.value).toBe('🇪🇸 Spanish (es)');
+      expect(input.value).toBe('Spanish (es)');
+      const selectedFlag = chooser.querySelector('.combobox-control svg.course-flag-icon');
+      expect(selectedFlag).not.toBeNull();
+      expect(selectedFlag?.getAttribute('data-flag-code')).toBe('es');
+      expect(selectedFlag?.getAttribute('aria-hidden')).toBe('true');
       expect(h.courseChanges.at(-1)).toEqual(SPANISH_COURSE);
 
       view.unmount();
@@ -389,10 +393,22 @@ describe('HomeController & HomeView', () => {
     const allOptions = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
     expect(allOptions).toHaveLength(3);
     expect(allOptions.map((o) => o.textContent)).toEqual([
-      '🇰🇷 Korean (ko)',
-      '🇪🇸 Spanish (es)',
-      '🇫🇷 French (fr)',
+      'Korean (ko)',
+      'Spanish (es)',
+      'French (fr)',
     ]);
+    expect(allOptions.map((o) => o.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code'))).toEqual([
+      'ko',
+      'es',
+      'fr',
+    ]);
+    // Verify South Korean Taegeukgi colors & no emoji / "KR" text fallback
+    const koFlag = allOptions[0]?.querySelector('svg.course-flag-icon') as SVGSVGElement;
+    expect(koFlag.innerHTML).toContain('#cd2e3a');
+    expect(koFlag.innerHTML).toContain('#0047a0');
+    expect(koFlag.querySelectorAll('rect[fill="#111111"]').length).toBeGreaterThanOrEqual(4);
+    expect(allOptions[0]?.textContent).not.toContain('🇰🇷');
+    expect(allOptions[0]?.textContent).not.toContain('KR');
     expect(allOptions[0]?.classList.contains('is-selected')).toBe(true);
     expect(allOptions[0]?.getAttribute('aria-selected')).toBe('true');
 
@@ -401,14 +417,15 @@ describe('HomeController & HomeView', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     const filtered = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
     expect(filtered).toHaveLength(1);
-    expect(filtered[0]?.textContent).toBe('🇫🇷 French (fr)');
+    expect(filtered[0]?.textContent).toBe('French (fr)');
+    expect(filtered[0]?.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('fr');
 
-    // Type to filter by full title regardless of flag prefix
+    // Type to filter by full title cleanly without any emoji prefix
     input.value = 'korean';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     const filteredByTitle = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
     expect(filteredByTitle).toHaveLength(1);
-    expect(filteredByTitle[0]?.textContent).toBe('🇰🇷 Korean (ko)');
+    expect(filteredByTitle[0]?.textContent).toBe('Korean (ko)');
 
     // No matches shows .combobox-empty
     input.value = 'zzz-nope';
@@ -434,7 +451,8 @@ describe('HomeController & HomeView', () => {
 
     expect(listbox.hidden).toBe(true);
     expect(input.getAttribute('aria-expanded')).toBe('false');
-    expect(input.value).toBe('🇪🇸 Spanish (es)');
+    expect(input.value).toBe('Spanish (es)');
+    expect(container.querySelector('.combobox-control svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('es');
     const saved = await h.storageRepo.getSettings();
     expect(saved.selectedCourseId).toBe(SPANISH_COURSE.id);
     expect(saved.selectedFromLanguage).toBe('en');
@@ -448,7 +466,7 @@ describe('HomeController & HomeView', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(listbox.hidden).toBe(true);
-    expect(input.value).toBe('🇪🇸 Spanish (es)');
+    expect(input.value).toBe('Spanish (es)');
 
     // Click outside closes dropdown
     toggleBtn.click();
@@ -456,14 +474,15 @@ describe('HomeController & HomeView', () => {
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     expect(listbox.hidden).toBe(true);
 
-    // Click option selects French
+    // Click option selects French and updates control flag SVG
     toggleBtn.click();
     const frenchOption = Array.from(listbox.querySelectorAll('.combobox-option')).find(
       (o) => (o as HTMLElement).dataset.courseId === FRENCH_COURSE.id,
     ) as HTMLElement;
     frenchOption.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     await flushMicrotasks();
-    expect(input.value).toBe('🇫🇷 French (fr)');
+    expect(input.value).toBe('French (fr)');
+    expect(container.querySelector('.combobox-control svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('fr');
     expect((await h.storageRepo.getSettings()).selectedCourseId).toBe(FRENCH_COURSE.id);
 
     view.unmount();
@@ -1034,7 +1053,7 @@ describe('HomeController & HomeView', () => {
     input.focus();
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('.combobox-option')?.textContent).toBe(
-      '🇰🇷 <img src=x onerror=alert(1)> (ko)',
+      '<img src=x onerror=alert(1)> (ko)',
     );
     view.unmount();
   });
@@ -1189,7 +1208,7 @@ describe('HomeController & HomeView', () => {
 
     expect(ctrl.getState().accordionStates['home.export']).toBe(false);
   });
-  it('uses fallback globe emoji for unknown course language codes and maps subtags', async () => {
+  it('renders fallback globe SVG for unknown course language codes and maps subtags to SVG flags', async () => {
     const h = await createTestHarness({
       courses: [
         { id: 'UNKNOWN_1', title: 'Klingon', fromLanguage: 'en', learningLanguage: 'tlh' },
@@ -1203,13 +1222,20 @@ describe('HomeController & HomeView', () => {
     await flushMicrotasks();
 
     const input = container.querySelector('.combobox-input') as HTMLInputElement;
-    expect(input.value).toBe('🌐 Klingon (tlh)');
+    expect(input.value).toBe('Klingon (tlh)');
+    expect(
+      container.querySelector('.combobox-control svg.course-flag-icon')?.getAttribute('data-flag-code'),
+    ).toBe('globe');
+
     input.focus();
     const options = Array.from(container.querySelectorAll('.combobox-option'));
     expect(options.map((o) => o.textContent)).toEqual([
-      '🌐 Klingon (tlh)',
-      '🇨🇳 Chinese (Traditional) (zh-TW)',
+      'Klingon (tlh)',
+      'Chinese (Traditional) (zh-TW)',
     ]);
+    expect(
+      options.map((o) => o.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')),
+    ).toEqual(['globe', 'zh']);
     view.unmount();
     container.remove();
   });
