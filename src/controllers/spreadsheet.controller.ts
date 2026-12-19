@@ -6,6 +6,7 @@ import {
 import type { BackgroundGoogleAuthResponse, CourseSyncCache } from '../models/sync';
 import {
   computeEntryContentHash,
+  formatCoursePairLabel,
   normalizeWordKey,
   type DuolingoLexeme,
   type VocabEntry,
@@ -15,21 +16,30 @@ import type { DuolingoLexemesResponse } from '../repositories/duolingo.repo';
 import { GoogleAuthError, type SheetMetadata } from '../repositories/sheets.repo';
 import {
   bulkAssignTags,
+  bulkRemoveTags,
   fillMissingRomanization,
   generateBaseCsvTemplate,
-  parseImportedSpreadsheetFile,
+  generateBaseXlsxTemplate,
+  isNonRomanLanguage,
+  parseAndValidateImportFile,
   parseSpreadsheetRows,
   parseTagList,
   sanitizeEntries,
+  shouldIncludeRomanizationColumn,
   toSheetRows,
   type BulkTagRange,
   type SanitizeResult,
+  type SkippedWorksheetInfo,
 } from '../services/spreadsheet.service';
 import type { ControllerContext } from './types';
 
 export interface SpreadsheetState {
   readonly courseKey: string;
+  readonly fromLanguage?: string;
   readonly learningLanguage?: string;
+  readonly courseLabel: string;
+  readonly isNonRomanCourse: boolean;
+  readonly includeRomanizationColumn: boolean;
   readonly entries: readonly VocabEntry[];
   readonly disableRomanization: boolean;
   readonly simplifyRomanization: boolean;
@@ -55,9 +65,20 @@ export interface BulkTagActionResult {
   readonly state: SpreadsheetState;
 }
 
+export interface BulkRemoveTagActionResult {
+  readonly ok: boolean;
+  readonly matchedCount: number;
+  readonly removedTagCount: number;
+  readonly blockedProtectedTags: readonly string[];
+  readonly warning?: string;
+  readonly error?: string;
+  readonly state: SpreadsheetState;
+}
+
 export interface SanitizeActionResult {
   readonly ok: boolean;
   readonly result?: SanitizeResult;
+  readonly removedSheetTitles?: readonly string[];
   readonly error?: string;
   readonly state: SpreadsheetState;
 }
@@ -69,10 +90,19 @@ export interface FillRomanizationActionResult {
   readonly state: SpreadsheetState;
 }
 
+export interface ImportFileOptions {
+  readonly fromLanguage?: string;
+  readonly learningLanguage?: string;
+}
+
 export interface ImportFileActionResult {
   readonly ok: boolean;
   readonly importedCount: number;
+  readonly importedSheets: readonly string[];
+  readonly skippedSheets: readonly SkippedWorksheetInfo[];
   readonly skippedCount: number;
+  readonly ignoredLanguageSelection: boolean;
+  readonly warning?: string;
   readonly error?: string;
   readonly state: SpreadsheetState;
 }
@@ -106,11 +136,14 @@ interface ResolvedCourseInfo {
   readonly courseKey: string;
   readonly fromLanguage?: string;
   readonly learningLanguage?: string;
+  readonly courseLabel: string;
 }
 
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const SUPPORTED_IMPORT_EXTENSIONS = ['.csv', '.tsv', '.xlsx', '.xls'] as const;
-const TEMPLATE_FILENAME = 'duovocab-template.csv';
+const CSV_TEMPLATE_FILENAME = 'duovocab-template.csv';
+const XLSX_TEMPLATE_FILENAME = 'duovocab-template.xlsx';
+const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 function defaultDownloadFile(payload: DownloadFilePayload): void {
   if (
@@ -187,6 +220,9 @@ export class SpreadsheetController {
 
   private state: SpreadsheetState = {
     courseKey: 'default',
+    courseLabel: 'default',
+    isNonRomanCourse: false,
+    includeRomanizationColumn: false,
     entries: [],
     disableRomanization: false,
     simplifyRomanization: false,
@@ -218,6 +254,41 @@ export class SpreadsheetController {
     }
   }
 
+  private buildCourseStateFields(
+    courseInfo: ResolvedCourseInfo,
+    settings: Pick<AppSettings, 'disableRomanization' | 'simplifyRomanization'>,
+  ): Pick<
+    SpreadsheetState,
+    | 'courseKey'
+    | 'fromLanguage'
+    | 'learningLanguage'
+    | 'courseLabel'
+    | 'isNonRomanCourse'
+    | 'includeRomanizationColumn'
+    | 'disableRomanization'
+    | 'simplifyRomanization'
+  > {
+    const isNonRomanCourse = Boolean(
+      courseInfo.learningLanguage && isNonRomanLanguage(courseInfo.learningLanguage),
+    );
+    const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+      courseInfo.learningLanguage,
+      settings.disableRomanization,
+    );
+    return {
+      courseKey: courseInfo.courseKey,
+      ...(courseInfo.fromLanguage !== undefined ? { fromLanguage: courseInfo.fromLanguage } : {}),
+      ...(courseInfo.learningLanguage !== undefined
+        ? { learningLanguage: courseInfo.learningLanguage }
+        : {}),
+      courseLabel: courseInfo.courseLabel,
+      isNonRomanCourse,
+      includeRomanizationColumn,
+      disableRomanization: settings.disableRomanization,
+      simplifyRomanization: settings.simplifyRomanization,
+    };
+  }
+
   private resolveCourseInfo(settings: AppSettings): ResolvedCourseInfo {
     const activeCourse = this.ctx.getActiveCourse?.() ?? null;
     const fromLanguage =
@@ -229,12 +300,39 @@ export class SpreadsheetController {
 
     const courseKey =
       fromLanguage && learningLanguage ? `${fromLanguage}->${learningLanguage}` : 'default';
+    const courseLabel =
+      fromLanguage && learningLanguage
+        ? formatCoursePairLabel(fromLanguage, learningLanguage)
+        : 'default';
 
     return {
       courseKey,
+      courseLabel,
       ...(fromLanguage !== undefined ? { fromLanguage } : {}),
       ...(learningLanguage !== undefined ? { learningLanguage } : {}),
     };
+  }
+
+  async refreshForCourse(): Promise<void> {
+    const settings = await this.ctx.storageRepo.getSettings();
+    const courseInfo = this.resolveCourseInfo(settings);
+    const courseFields = this.buildCourseStateFields(courseInfo, settings);
+    const courseChanged = this.state.courseKey !== courseInfo.courseKey;
+
+    this.setState({
+      ...this.state,
+      ...courseFields,
+      ...(courseChanged
+        ? {
+            entries: [],
+            hasLoaded: false,
+            spreadsheetUrl: undefined,
+            warning: undefined,
+            statusMessage: undefined,
+            error: undefined,
+          }
+        : {}),
+    });
   }
 
   private async resolveValidAccessToken(): Promise<{
@@ -427,8 +525,7 @@ export class SpreadsheetController {
         if (this.state.courseKey !== courseInfo.courseKey) {
           this.setState({
             ...this.state,
-            courseKey: courseInfo.courseKey,
-            learningLanguage: courseInfo.learningLanguage,
+            ...this.buildCourseStateFields(courseInfo, settings),
             entries: [],
             hasLoaded: false,
             spreadsheetUrl: undefined,
@@ -442,13 +539,8 @@ export class SpreadsheetController {
         const entries = await this.readEntriesFromSheet(accessToken, meta, courseInfo);
 
         const nextState: SpreadsheetState = {
-          courseKey: courseInfo.courseKey,
-          ...(courseInfo.learningLanguage !== undefined
-            ? { learningLanguage: courseInfo.learningLanguage }
-            : {}),
+          ...this.buildCourseStateFields(courseInfo, settings),
           entries,
-          disableRomanization: settings.disableRomanization,
-          simplifyRomanization: settings.simplifyRomanization,
           spreadsheetUrl: meta.spreadsheetUrl,
           loading: false,
           hasLoaded: true,
@@ -544,10 +636,13 @@ export class SpreadsheetController {
 
         const nextRomanization = (patch.romanization ?? current.romanization).trim();
         const rawTags = patch.tags !== undefined ? patch.tags : current.tags;
+        const wasDuo = current.source === 'duolingo' || current.tags.includes('duo');
         const hasDuo =
-          rawTags.some((t) => t.trim().toLowerCase() === 'duo') ||
-          (patch.tags === undefined && current.source === 'duolingo');
-        const nextTags = normalizeTagArray(rawTags, hasDuo);
+          wasDuo || rawTags.some((t) => t.trim().toLowerCase() === 'duo');
+        const nextTags = normalizeTagArray(
+          wasDuo ? ['duo', ...rawTags] : rawTags,
+          hasDuo,
+        );
         const nextSource: VocabSource = nextTags.includes('duo') ? 'duolingo' : 'manual';
 
         const romanizationChanged =
@@ -574,12 +669,16 @@ export class SpreadsheetController {
         };
 
         const nextEntries = baseEntries.map((entry, idx) => (idx === index ? updatedEntry : entry));
+        const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+          courseInfo.learningLanguage,
+          settings.disableRomanization,
+        );
 
         await this.ctx.sheetsRepo.writeSanitizedSheet(
           accessToken,
           meta,
           toSheetRows(nextEntries),
-          { includeRomanizationColumn: !settings.disableRomanization },
+          { includeRomanizationColumn },
         );
 
         if (romanizationChanged || nextId !== current.id) {
@@ -604,13 +703,8 @@ export class SpreadsheetController {
         }
 
         const nextState: SpreadsheetState = {
-          courseKey: courseInfo.courseKey,
-          ...(courseInfo.learningLanguage !== undefined
-            ? { learningLanguage: courseInfo.learningLanguage }
-            : {}),
+          ...this.buildCourseStateFields(courseInfo, settings),
           entries: nextEntries,
-          disableRomanization: settings.disableRomanization,
-          simplifyRomanization: settings.simplifyRomanization,
           spreadsheetUrl: meta.spreadsheetUrl,
           loading: false,
           hasLoaded: true,
@@ -668,14 +762,8 @@ export class SpreadsheetController {
           precomputedTagResult ?? bulkAssignTags(baseEntries, range, tagsInput);
         if (tagResult.error !== undefined) {
           const nextState: SpreadsheetState = {
-            ...this.state,
-            courseKey: courseInfo.courseKey,
-            ...(courseInfo.learningLanguage !== undefined
-              ? { learningLanguage: courseInfo.learningLanguage }
-              : {}),
+            ...this.buildCourseStateFields(courseInfo, settings),
             entries: baseEntries,
-            disableRomanization: settings.disableRomanization,
-            simplifyRomanization: settings.simplifyRomanization,
             spreadsheetUrl: meta.spreadsheetUrl,
             loading: false,
             hasLoaded: true,
@@ -694,21 +782,21 @@ export class SpreadsheetController {
           };
         }
 
+        const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+          courseInfo.learningLanguage,
+          settings.disableRomanization,
+        );
+
         await this.ctx.sheetsRepo.writeSanitizedSheet(
           accessToken,
           meta,
           toSheetRows(tagResult.entries),
-          { includeRomanizationColumn: !settings.disableRomanization },
+          { includeRomanizationColumn },
         );
 
         const nextState: SpreadsheetState = {
-          courseKey: courseInfo.courseKey,
-          ...(courseInfo.learningLanguage !== undefined
-            ? { learningLanguage: courseInfo.learningLanguage }
-            : {}),
+          ...this.buildCourseStateFields(courseInfo, settings),
           entries: tagResult.entries,
-          disableRomanization: settings.disableRomanization,
-          simplifyRomanization: settings.simplifyRomanization,
           spreadsheetUrl: meta.spreadsheetUrl,
           loading: false,
           hasLoaded: true,
@@ -743,6 +831,134 @@ export class SpreadsheetController {
     });
   }
 
+  async bulkRemoveTags(range: BulkTagRange, tagsInput: string): Promise<BulkRemoveTagActionResult> {
+    return this.runWithLoading<BulkRemoveTagActionResult>('Removing bulk tags...', async () => {
+      try {
+        const precomputed = this.state.hasLoaded
+          ? bulkRemoveTags(this.state.entries, range, tagsInput)
+          : null;
+        if (precomputed && precomputed.error !== undefined) {
+          const nextState: SpreadsheetState = {
+            ...this.state,
+            loading: false,
+            error: precomputed.error,
+            warning: precomputed.warning,
+            statusMessage: undefined,
+          };
+          this.setState(nextState);
+          return {
+            result: {
+              ok: false,
+              matchedCount: 0,
+              removedTagCount: 0,
+              blockedProtectedTags: precomputed.blockedProtectedTags,
+              ...(precomputed.warning !== undefined ? { warning: precomputed.warning } : {}),
+              error: precomputed.error,
+              state: nextState,
+            },
+            error: precomputed.error,
+          };
+        }
+
+        const settings = await this.ctx.storageRepo.getSettings();
+        const courseInfo = this.resolveCourseInfo(settings);
+        const { accessToken, connections } = await this.resolveValidAccessToken();
+        const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
+
+        const baseEntries = this.state.hasLoaded
+          ? this.state.entries
+          : await this.readEntriesFromSheet(accessToken, meta, courseInfo);
+        const removeResult = precomputed ?? bulkRemoveTags(baseEntries, range, tagsInput);
+
+        if (removeResult.error !== undefined) {
+          const nextState: SpreadsheetState = {
+            ...this.buildCourseStateFields(courseInfo, settings),
+            entries: baseEntries,
+            spreadsheetUrl: meta.spreadsheetUrl,
+            loading: false,
+            hasLoaded: true,
+            warning: removeResult.warning,
+            error: removeResult.error,
+            statusMessage: undefined,
+          };
+          this.setState(nextState);
+          return {
+            result: {
+              ok: false,
+              matchedCount: 0,
+              removedTagCount: 0,
+              blockedProtectedTags: removeResult.blockedProtectedTags,
+              ...(removeResult.warning !== undefined ? { warning: removeResult.warning } : {}),
+              error: removeResult.error,
+              state: nextState,
+            },
+            error: removeResult.error,
+          };
+        }
+
+        if (removeResult.removedTagCount > 0) {
+          const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+            courseInfo.learningLanguage,
+            settings.disableRomanization,
+          );
+          await this.ctx.sheetsRepo.writeSanitizedSheet(
+            accessToken,
+            meta,
+            toSheetRows(removeResult.entries),
+            { includeRomanizationColumn },
+          );
+        }
+
+        const statusMessage =
+          removeResult.removedTagCount > 0
+            ? `Removed ${removeResult.removedTagCount} tag(s) across ${removeResult.matchedCount} row(s).`
+            : removeResult.blockedProtectedTags.length > 0
+              ? 'No removable tags were changed.'
+              : `No matching tags found across ${removeResult.matchedCount} row(s).`;
+
+        const nextState: SpreadsheetState = {
+          ...this.buildCourseStateFields(courseInfo, settings),
+          entries: removeResult.entries,
+          spreadsheetUrl: meta.spreadsheetUrl,
+          loading: false,
+          hasLoaded: true,
+          ...(removeResult.warning !== undefined ? { warning: removeResult.warning } : {}),
+          statusMessage,
+        };
+        this.setState(nextState);
+        return {
+          result: {
+            ok: true,
+            matchedCount: removeResult.matchedCount,
+            removedTagCount: removeResult.removedTagCount,
+            blockedProtectedTags: removeResult.blockedProtectedTags,
+            ...(removeResult.warning !== undefined ? { warning: removeResult.warning } : {}),
+            state: nextState,
+          },
+        };
+      } catch (err) {
+        const error = await this.handleActionError(err, 'Failed to remove bulk tags.');
+        const nextState: SpreadsheetState = {
+          ...this.state,
+          loading: false,
+          error,
+        };
+        this.setState(nextState);
+        return {
+          result: {
+            ok: false,
+            matchedCount: 0,
+            removedTagCount: 0,
+            blockedProtectedTags: [],
+            error,
+            state: nextState,
+          },
+          error,
+        };
+      }
+    });
+  }
+
   async sanitize(): Promise<SanitizeActionResult> {
     return this.runWithLoading<SanitizeActionResult>('Sanitizing spreadsheet...', async () => {
       try {
@@ -763,19 +979,55 @@ export class SpreadsheetController {
           courseInfo.learningLanguage,
         );
 
+        const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+          courseInfo.learningLanguage,
+          settings.disableRomanization,
+        );
+
         await this.ctx.sheetsRepo.writeSanitizedSheet(
           accessToken,
           meta,
           toSheetRows(sanitizeResult.entries),
-          { includeRomanizationColumn: !settings.disableRomanization },
+          { includeRomanizationColumn },
         );
+
+        let removedSheetTitles: readonly string[] = [];
+        const warnings: string[] = [];
+        if (sanitizeResult.warning !== undefined) {
+          warnings.push(sanitizeResult.warning);
+        }
+        if (typeof this.ctx.sheetsRepo.cleanupDuovocabSheets === 'function') {
+          try {
+            const keepSet = new Set<string>([meta.sheetTitle, courseInfo.courseLabel]);
+            for (const trackedKey of Object.keys(connections.googleSheetTabs ?? {})) {
+              const trimmedKey = trackedKey.trim();
+              if (!trimmedKey) {
+                continue;
+              }
+              keepSet.add(trimmedKey);
+              const pairMatch = /^([a-z]{2,3})\s*(?:->|→)\s*([a-z]{2,3})$/i.exec(trimmedKey);
+              if (pairMatch && pairMatch[1] && pairMatch[2]) {
+                keepSet.add(formatCoursePairLabel(pairMatch[1], pairMatch[2]));
+              }
+            }
+            removedSheetTitles = await this.ctx.sheetsRepo.cleanupDuovocabSheets(
+              accessToken,
+              meta.spreadsheetId,
+              { keepSheetTitles: Array.from(keepSet) },
+            );
+          } catch (cleanupErr) {
+            warnings.push(
+              `Could not remove unused sheets: ${extractErrorMessage(cleanupErr, 'cleanup failed')}.`,
+            );
+          }
+        }
 
         const cache = await this.ctx.storageRepo.getCourseSyncCache(courseInfo.courseKey);
         const nextKnownDuolingoKeys = sanitizeResult.duolingoCheckSkipped
           ? [...cache.knownDuolingoKeys]
           : sanitizeResult.entries.filter((e) => e.source === 'duolingo').map((e) => e.id);
 
-        const nextCustomRomanizedKeys = settings.disableRomanization
+        const nextCustomRomanizedKeys = !includeRomanizationColumn
           ? [...(cache.customRomanizedKeys ?? [])]
           : sanitizeResult.entries.filter((e) => e.romanizationCustomized).map((e) => e.id);
 
@@ -785,22 +1037,22 @@ export class SpreadsheetController {
           customRomanizedKeys: nextCustomRomanizedKeys,
         });
 
-        const statusMessage = sanitizeResult.duolingoCheckSkipped
+        const baseStatus = sanitizeResult.duolingoCheckSkipped
           ? `Sanitized ${sanitizeResult.entries.length} row(s) (removed ${sanitizeResult.removedIncompleteCount} incomplete).`
           : `Sanitized ${sanitizeResult.entries.length} row(s): removed ${sanitizeResult.removedIncompleteCount} incomplete, ${sanitizeResult.removedStaleDuoCount} stale, re-inserted ${sanitizeResult.reinsertedDuoCount} Duolingo row(s).`;
+        const statusMessage =
+          removedSheetTitles.length > 0
+            ? `${baseStatus} Removed unused sheet(s): ${removedSheetTitles.join(', ')}.`
+            : baseStatus;
+        const warning = warnings.length > 0 ? warnings.join(' ') : undefined;
 
         const nextState: SpreadsheetState = {
-          courseKey: courseInfo.courseKey,
-          ...(courseInfo.learningLanguage !== undefined
-            ? { learningLanguage: courseInfo.learningLanguage }
-            : {}),
+          ...this.buildCourseStateFields(courseInfo, settings),
           entries: sanitizeResult.entries,
-          disableRomanization: settings.disableRomanization,
-          simplifyRomanization: settings.simplifyRomanization,
           spreadsheetUrl: meta.spreadsheetUrl,
           loading: false,
           hasLoaded: true,
-          ...(sanitizeResult.warning !== undefined ? { warning: sanitizeResult.warning } : {}),
+          ...(warning !== undefined ? { warning } : {}),
           statusMessage,
         };
         this.setState(nextState);
@@ -808,6 +1060,7 @@ export class SpreadsheetController {
           result: {
             ok: true,
             result: sanitizeResult,
+            removedSheetTitles,
             state: nextState,
           },
         };
@@ -849,12 +1102,17 @@ export class SpreadsheetController {
           courseInfo.learningLanguage,
         );
 
+        const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+          courseInfo.learningLanguage,
+          settings.disableRomanization,
+        );
+
         if (filled.updatedCount > 0) {
           await this.ctx.sheetsRepo.writeSanitizedSheet(
             accessToken,
             meta,
             toSheetRows(filled.entries),
-            { includeRomanizationColumn: !settings.disableRomanization },
+            { includeRomanizationColumn },
           );
         }
 
@@ -865,13 +1123,8 @@ export class SpreadsheetController {
             : 'All non-Roman manual words already have romanization.';
 
         const nextState: SpreadsheetState = {
-          courseKey: courseInfo.courseKey,
-          ...(courseInfo.learningLanguage !== undefined
-            ? { learningLanguage: courseInfo.learningLanguage }
-            : {}),
+          ...this.buildCourseStateFields(courseInfo, settings),
           entries: filled.entries,
-          disableRomanization: settings.disableRomanization,
-          simplifyRomanization: settings.simplifyRomanization,
           spreadsheetUrl: meta.spreadsheetUrl,
           loading: false,
           hasLoaded: true,
@@ -906,7 +1159,10 @@ export class SpreadsheetController {
     });
   }
 
-  async importFile(file: ImportableFile): Promise<ImportFileActionResult> {
+  async importFile(
+    file: ImportableFile,
+    options?: ImportFileOptions,
+  ): Promise<ImportFileActionResult> {
     return this.runWithLoading<ImportFileActionResult>(`Importing ${file.name}...`, async () => {
       try {
         if (!hasSupportedImportExtension(file.name)) {
@@ -922,7 +1178,10 @@ export class SpreadsheetController {
             result: {
               ok: false,
               importedCount: 0,
+              importedSheets: [],
+              skippedSheets: [],
               skippedCount: 0,
+              ignoredLanguageSelection: false,
               error,
               state: nextState,
             },
@@ -931,65 +1190,145 @@ export class SpreadsheetController {
         }
 
         const settings = await this.ctx.storageRepo.getSettings();
-        const courseInfo = this.resolveCourseInfo(settings);
-        const { accessToken, connections } = await this.resolveValidAccessToken();
-        const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
-
-        const baseEntries = this.state.hasLoaded
-          ? this.state.entries
-          : await this.readEntriesFromSheet(accessToken, meta, courseInfo);
+        const activeCourseInfo = this.resolveCourseInfo(settings);
+        const selectedFromLanguage = options?.fromLanguage?.trim() || activeCourseInfo.fromLanguage;
+        const selectedLearningLanguage =
+          options?.learningLanguage?.trim() || activeCourseInfo.learningLanguage;
 
         const buffer = await file.arrayBuffer();
-        const parsed = parseImportedSpreadsheetFile(
-          file.name,
-          buffer,
-          baseEntries,
+        const parsed = parseAndValidateImportFile({
+          fileName: file.name,
+          data: buffer,
+          ...(selectedFromLanguage !== undefined ? { selectedFromLanguage } : {}),
+          ...(selectedLearningLanguage !== undefined ? { selectedLearningLanguage } : {}),
           settings,
-          courseInfo.learningLanguage,
-        );
+        });
 
-        if (parsed.importedCount > 0) {
-          await this.ctx.sheetsRepo.writeSanitizedSheet(
-            accessToken,
-            meta,
-            toSheetRows(parsed.entries),
-            { includeRomanizationColumn: !settings.disableRomanization },
-          );
+        if (!parsed.ok) {
+          const error = parsed.error ?? parsed.warning ?? 'Import validation failed.';
+          const nextState: SpreadsheetState = {
+            ...this.buildCourseStateFields(activeCourseInfo, settings),
+            entries: this.state.entries,
+            spreadsheetUrl: this.state.spreadsheetUrl,
+            hasLoaded: this.state.hasLoaded,
+            loading: false,
+            warning: parsed.warning ?? error,
+            error,
+            statusMessage: undefined,
+          };
+          this.setState(nextState);
+          return {
+            result: {
+              ok: false,
+              importedCount: 0,
+              importedSheets: [],
+              skippedSheets: parsed.skippedSheets,
+              skippedCount: 0,
+              ignoredLanguageSelection: parsed.ignoredLanguageSelection,
+              ...(parsed.warning !== undefined ? { warning: parsed.warning } : {}),
+              error,
+              state: nextState,
+            },
+            error,
+          };
+        }
 
-          const customKeys = parsed.entries
-            .filter((entry) => entry.romanizationCustomized)
-            .map((entry) => entry.id);
-          if (customKeys.length > 0 && !settings.disableRomanization) {
-            const cache = await this.ctx.storageRepo.getCourseSyncCache(courseInfo.courseKey);
-            const mergedCustom = Array.from(
-              new Set([...(cache.customRomanizedKeys ?? []), ...customKeys]),
+        const { accessToken, connections } = await this.resolveValidAccessToken();
+        let totalImportedCount = 0;
+        let totalSkippedCount = 0;
+        const importedSheets: string[] = [];
+        let latestSpreadsheetUrl = this.state.spreadsheetUrl;
+        let nextActiveEntries = this.state.entries;
+        let activeHasLoaded = this.state.hasLoaded;
+        let currentConn = connections;
+
+        for (const worksheet of parsed.worksheets) {
+          const wsCourseKey = `${worksheet.fromLanguage}->${worksheet.learningLanguage}`;
+          const wsCourseInfo: ResolvedCourseInfo = {
+            courseKey: wsCourseKey,
+            fromLanguage: worksheet.fromLanguage,
+            learningLanguage: worksheet.learningLanguage,
+            courseLabel: worksheet.sheetTitle,
+          };
+          const meta = await this.ensureCourseSheetMeta(accessToken, currentConn, wsCourseKey);
+          currentConn = await this.ctx.storageRepo.getConnectionState();
+          latestSpreadsheetUrl = meta.spreadsheetUrl;
+
+          const baseEntries =
+            wsCourseKey === activeCourseInfo.courseKey && activeHasLoaded
+              ? [...nextActiveEntries]
+              : await this.readEntriesFromSheet(accessToken, meta, wsCourseInfo);
+
+          const existingByKey = new Set(baseEntries.map((entry) => normalizeWordKey(entry.word)));
+          const addedEntries: VocabEntry[] = [];
+          let sheetSkippedCount = worksheet.skippedCount;
+
+          for (const candidate of worksheet.entries) {
+            const key = normalizeWordKey(candidate.word);
+            if (!key || existingByKey.has(key)) {
+              sheetSkippedCount += 1;
+              continue;
+            }
+            existingByKey.add(key);
+            addedEntries.push(candidate);
+          }
+
+          const mergedEntries = [...baseEntries, ...addedEntries];
+          if (addedEntries.length > 0) {
+            await this.ctx.sheetsRepo.writeSanitizedSheet(
+              accessToken,
+              meta,
+              toSheetRows(mergedEntries),
+              { includeRomanizationColumn: worksheet.includeRomanizationColumn },
             );
-            await this.ctx.storageRepo.saveCourseSyncCache({
-              ...cache,
-              customRomanizedKeys: mergedCustom,
-            });
+
+            const customKeys = addedEntries
+              .filter((entry) => entry.romanizationCustomized)
+              .map((entry) => entry.id);
+            if (customKeys.length > 0 && worksheet.includeRomanizationColumn) {
+              const cache = await this.ctx.storageRepo.getCourseSyncCache(wsCourseKey);
+              const mergedCustom = Array.from(
+                new Set([...(cache.customRomanizedKeys ?? []), ...customKeys]),
+              );
+              await this.ctx.storageRepo.saveCourseSyncCache({
+                ...cache,
+                customRomanizedKeys: mergedCustom,
+              });
+            }
+          }
+
+          totalImportedCount += addedEntries.length;
+          totalSkippedCount += sheetSkippedCount;
+          importedSheets.push(worksheet.sheetTitle);
+
+          if (wsCourseKey === activeCourseInfo.courseKey) {
+            nextActiveEntries = mergedEntries;
+            activeHasLoaded = true;
           }
         }
 
+        const sheetSummary = importedSheets.length > 0 ? ` into ${importedSheets.join(', ')}` : '';
+        const statusMessage = `Imported ${totalImportedCount} row(s)${sheetSummary} (${totalSkippedCount} skipped).`;
+
         const nextState: SpreadsheetState = {
-          courseKey: courseInfo.courseKey,
-          ...(courseInfo.learningLanguage !== undefined
-            ? { learningLanguage: courseInfo.learningLanguage }
-            : {}),
-          entries: parsed.entries,
-          disableRomanization: settings.disableRomanization,
-          simplifyRomanization: settings.simplifyRomanization,
-          spreadsheetUrl: meta.spreadsheetUrl,
+          ...this.buildCourseStateFields(activeCourseInfo, settings),
+          entries: nextActiveEntries,
+          spreadsheetUrl: latestSpreadsheetUrl,
           loading: false,
-          hasLoaded: true,
-          statusMessage: `Imported ${parsed.importedCount} row(s) (${parsed.skippedCount} skipped).`,
+          hasLoaded: activeHasLoaded,
+          ...(parsed.warning !== undefined ? { warning: parsed.warning } : {}),
+          statusMessage,
         };
         this.setState(nextState);
         return {
           result: {
             ok: true,
-            importedCount: parsed.importedCount,
-            skippedCount: parsed.skippedCount,
+            importedCount: totalImportedCount,
+            importedSheets,
+            skippedSheets: parsed.skippedSheets,
+            skippedCount: totalSkippedCount,
+            ignoredLanguageSelection: parsed.ignoredLanguageSelection,
+            ...(parsed.warning !== undefined ? { warning: parsed.warning } : {}),
             state: nextState,
           },
         };
@@ -1005,7 +1344,67 @@ export class SpreadsheetController {
           result: {
             ok: false,
             importedCount: 0,
+            importedSheets: [],
+            skippedSheets: [],
             skippedCount: 0,
+            ignoredLanguageSelection: false,
+            error,
+            state: nextState,
+          },
+          error,
+        };
+      }
+    });
+  }
+
+  async downloadTemplate(format: 'csv' | 'xlsx' = 'csv'): Promise<DownloadTemplateActionResult> {
+    const filename = format === 'xlsx' ? XLSX_TEMPLATE_FILENAME : CSV_TEMPLATE_FILENAME;
+    const label = format === 'xlsx' ? 'Preparing XLSX template...' : 'Preparing CSV template...';
+    return this.runWithLoading<DownloadTemplateActionResult>(label, async () => {
+      try {
+        const settings = await this.ctx.storageRepo.getSettings();
+        const courseInfo = this.resolveCourseInfo(settings);
+        const data =
+          format === 'xlsx'
+            ? generateBaseXlsxTemplate(
+                courseInfo.fromLanguage ?? 'en',
+                courseInfo.learningLanguage ?? 'ko',
+                settings,
+              )
+            : generateBaseCsvTemplate(settings, courseInfo.learningLanguage);
+
+        await this.downloadFile({
+          filename,
+          mimeType: format === 'xlsx' ? XLSX_MIME_TYPE : 'text/csv;charset=utf-8',
+          data,
+        });
+
+        const nextState: SpreadsheetState = {
+          ...this.state,
+          ...this.buildCourseStateFields(courseInfo, settings),
+          loading: false,
+          statusMessage: `Downloaded ${filename}.`,
+        };
+        this.setState(nextState);
+        return {
+          result: {
+            ok: true,
+            filename,
+            state: nextState,
+          },
+        };
+      } catch (err) {
+        const error = extractErrorMessage(err, `Failed to download ${format.toUpperCase()} template.`);
+        const nextState: SpreadsheetState = {
+          ...this.state,
+          loading: false,
+          error,
+        };
+        this.setState(nextState);
+        return {
+          result: {
+            ok: false,
+            filename,
             error,
             state: nextState,
           },
@@ -1016,53 +1415,7 @@ export class SpreadsheetController {
   }
 
   async downloadBaseTemplate(): Promise<DownloadTemplateActionResult> {
-    return this.runWithLoading<DownloadTemplateActionResult>('Preparing CSV template...', async () => {
-      try {
-        const settings = await this.ctx.storageRepo.getSettings();
-        const data = generateBaseCsvTemplate({
-          disableRomanization: settings.disableRomanization,
-        });
-
-        await this.downloadFile({
-          filename: TEMPLATE_FILENAME,
-          mimeType: 'text/csv;charset=utf-8',
-          data,
-        });
-
-        const nextState: SpreadsheetState = {
-          ...this.state,
-          disableRomanization: settings.disableRomanization,
-          simplifyRomanization: settings.simplifyRomanization,
-          loading: false,
-          statusMessage: `Downloaded ${TEMPLATE_FILENAME}.`,
-        };
-        this.setState(nextState);
-        return {
-          result: {
-            ok: true,
-            filename: TEMPLATE_FILENAME,
-            state: nextState,
-          },
-        };
-      } catch (err) {
-        const error = extractErrorMessage(err, 'Failed to download CSV template.');
-        const nextState: SpreadsheetState = {
-          ...this.state,
-          loading: false,
-          error,
-        };
-        this.setState(nextState);
-        return {
-          result: {
-            ok: false,
-            filename: TEMPLATE_FILENAME,
-            error,
-            state: nextState,
-          },
-          error,
-        };
-      }
-    });
+    return this.downloadTemplate('csv');
   }
 }
 

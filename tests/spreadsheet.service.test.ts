@@ -8,8 +8,11 @@ import {
 import { formatVocabRomanization } from '../src/services/romanize.service';
 import {
   bulkAssignTags,
+  bulkRemoveTags,
   fillMissingRomanization,
   generateBaseCsvTemplate,
+  generateBaseXlsxTemplate,
+  parseAndValidateImportFile,
   parseImportedSpreadsheetFile,
   parseSpreadsheetRows,
   parseTagList,
@@ -114,18 +117,18 @@ describe('spreadsheet.service', () => {
     });
   });
 
-  describe('bulkAssignTags', () => {
+  describe('bulkAssignTags & bulkRemoveTags', () => {
     const sampleEntries: VocabEntry[] = [
       makeEntry({ word: '하나', translation: 'one', tags: ['duo'], source: 'duolingo' }),
       makeEntry({ word: '둘', translation: 'two', tags: ['duo', 'numbers'], source: 'duolingo' }),
-      makeEntry({ word: '셋', translation: 'three', tags: ['manual_num'], source: 'manual' }),
-      makeEntry({ word: '넷', translation: 'four', tags: ['other'], source: 'manual' }),
+      makeEntry({ word: '셋', translation: 'three', tags: ['manual_num', 'core'], source: 'manual' }),
+      makeEntry({ word: '넷', translation: 'four', tags: ['other', 'core'], source: 'manual' }),
     ];
 
-    it('assigns deduplicated tags across 1-based inclusive index range and keeps duo at index 0', () => {
+    it('assigns deduplicated tags across 2-based sheet row index range (row 1 is headers) and keeps duo at index 0', () => {
       const res = bulkAssignTags(
         sampleEntries,
-        { kind: 'index', start: '1', end: '3' },
+        { kind: 'index', start: '2', end: '4' },
         'unit1, numbers, duo, unit1',
       );
 
@@ -133,8 +136,28 @@ describe('spreadsheet.service', () => {
       expect(res.matchedCount).toBe(3);
       expect(res.entries[0]!.tags).toEqual(['duo', 'unit1', 'numbers']);
       expect(res.entries[1]!.tags).toEqual(['duo', 'numbers', 'unit1']);
-      expect(res.entries[2]!.tags).toEqual(['duo', 'manual_num', 'unit1', 'numbers']);
-      expect(res.entries[3]!.tags).toEqual(['other']);
+      expect(res.entries[2]!.tags).toEqual(['duo', 'manual_num', 'core', 'unit1', 'numbers']);
+      expect(res.entries[3]!.tags).toEqual(['other', 'core']);
+    });
+
+    it('supports both ascending and descending ranges for index, word, and translation', () => {
+      const ascIdx = bulkAssignTags(sampleEntries, { kind: 'index', start: '2', end: '4' }, 'grp');
+      const descIdx = bulkAssignTags(sampleEntries, { kind: 'index', start: '4', end: '2' }, 'grp');
+      expect(descIdx.error).toBeUndefined();
+      expect(descIdx.matchedCount).toBe(3);
+      expect(descIdx.entries.map((e) => e.tags)).toEqual(ascIdx.entries.map((e) => e.tags));
+
+      const ascWord = bulkAssignTags(sampleEntries, { kind: 'word', start: '둘', end: '넷' }, 'wgrp');
+      const descWord = bulkAssignTags(sampleEntries, { kind: 'word', start: '넷', end: '둘' }, 'wgrp');
+      expect(descWord.error).toBeUndefined();
+      expect(descWord.matchedCount).toBe(3);
+      expect(descWord.entries.map((e) => e.tags)).toEqual(ascWord.entries.map((e) => e.tags));
+
+      const ascTrans = bulkAssignTags(sampleEntries, { kind: 'translation', start: 'one', end: 'three' }, 'tgrp');
+      const descTrans = bulkAssignTags(sampleEntries, { kind: 'translation', start: 'three', end: 'one' }, 'tgrp');
+      expect(descTrans.error).toBeUndefined();
+      expect(descTrans.matchedCount).toBe(3);
+      expect(descTrans.entries.map((e) => e.tags)).toEqual(ascTrans.entries.map((e) => e.tags));
     });
 
     it('assigns tags across inclusive word range', () => {
@@ -149,7 +172,7 @@ describe('spreadsheet.service', () => {
       expect(res.entries[0]!.tags).toEqual(['duo']);
       expect(res.entries[1]!.tags).toEqual(['duo', 'numbers', 'core']);
       expect(res.entries[2]!.tags).toEqual(['manual_num', 'core']);
-      expect(res.entries[3]!.tags).toEqual(['other']);
+      expect(res.entries[3]!.tags).toEqual(['other', 'core']);
     });
 
     it('assigns tags across inclusive translation range', () => {
@@ -163,43 +186,35 @@ describe('spreadsheet.service', () => {
       expect(res.matchedCount).toBe(3);
       expect(res.entries[0]!.tags).toEqual(['duo']);
       expect(res.entries[1]!.tags).toEqual(['duo', 'numbers', 'counting']);
-      expect(res.entries[2]!.tags).toEqual(['manual_num', 'counting']);
-      expect(res.entries[3]!.tags).toEqual(['other', 'counting']);
+      expect(res.entries[2]!.tags).toEqual(['manual_num', 'core', 'counting']);
+      expect(res.entries[3]!.tags).toEqual(['other', 'core', 'counting']);
     });
 
-    it('returns error with matchedCount: 0 on invalid bounds or missing terms', () => {
+    it('returns error with matchedCount: 0 on invalid bounds (including row 1 header) or missing terms', () => {
+      const headerRow = bulkAssignTags(
+        sampleEntries,
+        { kind: 'index', start: '1', end: '2' },
+        'a',
+      );
+      expect(headerRow.matchedCount).toBe(0);
+      expect(headerRow.error).toMatch(/2/);
+
       const outOfBounds = bulkAssignTags(
         sampleEntries,
-        { kind: 'index', start: '0', end: '2' },
+        { kind: 'index', start: '2', end: '6' },
         'a',
       );
       expect(outOfBounds.matchedCount).toBe(0);
       expect(outOfBounds.error).toBeDefined();
       expect(outOfBounds.entries).toEqual(sampleEntries);
 
-      const invertedIdx = bulkAssignTags(
-        sampleEntries,
-        { kind: 'index', start: '3', end: '2' },
-        'a',
-      );
-      expect(invertedIdx.matchedCount).toBe(0);
-      expect(invertedIdx.error).toBeDefined();
-
       const nonIntIdx = bulkAssignTags(
         sampleEntries,
-        { kind: 'index', start: '1.5', end: '2' },
+        { kind: 'index', start: '2.5', end: '3' },
         'a',
       );
       expect(nonIntIdx.matchedCount).toBe(0);
       expect(nonIntIdx.error).toBeDefined();
-
-      const invertedWords = bulkAssignTags(
-        sampleEntries,
-        { kind: 'word', start: '셋', end: '하나' },
-        'a',
-      );
-      expect(invertedWords.matchedCount).toBe(0);
-      expect(invertedWords.error).toBeDefined();
 
       const missingTranslation = bulkAssignTags(
         sampleEntries,
@@ -211,11 +226,41 @@ describe('spreadsheet.service', () => {
 
       const emptyTags = bulkAssignTags(
         sampleEntries,
-        { kind: 'index', start: '1', end: '2' },
+        { kind: 'index', start: '2', end: '3' },
         '  ,  ',
       );
       expect(emptyTags.matchedCount).toBe(0);
       expect(emptyTags.error).toBeDefined();
+    });
+
+    it('bulkRemoveTags removes custom tags in ascending/descending ranges and protects duo tag', () => {
+      const res = bulkRemoveTags(
+        sampleEntries,
+        { kind: 'index', start: '5', end: '3' },
+        'core, DUO, numbers',
+      );
+
+      expect(res.error).toBeUndefined();
+      expect(res.matchedCount).toBe(3);
+      expect(res.removedTagCount).toBe(3); // numbers on둘, core on셋, core on넷
+      expect(res.blockedProtectedTags).toEqual(['duo']);
+      expect(res.warning).toMatch(/duo.*protected/i);
+      expect(res.entries[0]!.tags).toEqual(['duo']);
+      expect(res.entries[1]!.tags).toEqual(['duo']);
+      expect(res.entries[2]!.tags).toEqual(['manual_num']);
+      expect(res.entries[3]!.tags).toEqual(['other']);
+
+      const duoOnly = bulkRemoveTags(
+        sampleEntries,
+        { kind: 'index', start: '2', end: '3' },
+        'duo',
+      );
+      expect(duoOnly.error).toBeUndefined();
+      expect(duoOnly.removedTagCount).toBe(0);
+      expect(duoOnly.blockedProtectedTags).toEqual(['duo']);
+      expect(duoOnly.warning).toMatch(/protected/i);
+      expect(duoOnly.entries[0]!.tags).toEqual(['duo']);
+      expect(duoOnly.entries[1]!.tags).toEqual(['duo', 'numbers']);
     });
   });
 
@@ -594,7 +639,141 @@ describe('spreadsheet.service', () => {
     });
   });
 
-  describe('generateBaseCsvTemplate', () => {
+  describe('parseAndValidateImportFile', () => {
+    it('validates CSV/TSV column headers strictly against Roman vs non-Roman target languages', () => {
+      const validKoCsv = parseAndValidateImportFile({
+        fileName: 'ko.csv',
+        data: encodeUtf8('Word,Translation,Romanization,Tags\n김치,kimchi,gimchi,food\n'),
+        selectedFromLanguage: 'en',
+        selectedLearningLanguage: 'ko',
+      });
+      expect(validKoCsv.ok).toBe(true);
+      expect(validKoCsv.ignoredLanguageSelection).toBe(false);
+      expect(validKoCsv.worksheets).toHaveLength(1);
+      expect(validKoCsv.worksheets[0]!.sheetTitle).toBe('EN -> KO');
+      expect(validKoCsv.worksheets[0]!.entries).toHaveLength(1);
+
+      const missingRomKoCsv = parseAndValidateImportFile({
+        fileName: 'ko-bad.csv',
+        data: encodeUtf8('Word,Translation,Tags\n김치,kimchi,food\n'),
+        selectedFromLanguage: 'en',
+        selectedLearningLanguage: 'ko',
+      });
+      expect(missingRomKoCsv.ok).toBe(false);
+      expect(missingRomKoCsv.worksheets).toHaveLength(0);
+      expect(missingRomKoCsv.warning).toMatch(/Romanization/i);
+
+      const validDeTsv = parseAndValidateImportFile({
+        fileName: 'de.tsv',
+        data: encodeUtf8('Word\tTranslation\tTags\nHund\tdog\tanimals\n'),
+        selectedFromLanguage: 'en',
+        selectedLearningLanguage: 'de',
+      });
+      expect(validDeTsv.ok).toBe(true);
+      expect(validDeTsv.worksheets[0]!.sheetTitle).toBe('EN -> DE');
+      expect(validDeTsv.worksheets[0]!.includeRomanizationColumn).toBe(false);
+
+      const unexpectedRomDeTsv = parseAndValidateImportFile({
+        fileName: 'de-bad.tsv',
+        data: encodeUtf8('Word\tTranslation\tRomanization\tTags\nHund\tdog\thund\tanimals\n'),
+        selectedFromLanguage: 'en',
+        selectedLearningLanguage: 'de',
+      });
+      expect(unexpectedRomDeTsv.ok).toBe(false);
+      expect(unexpectedRomDeTsv.warning).toMatch(/unexpected.*Romanization/i);
+    });
+
+    it('imports matching strict XLSX/XLS worksheets (single, multiple, partial with warning) and rejects when none match', () => {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet([
+          ['Word', 'Translation', 'Romanization', 'Tags'],
+          ['물', 'water', 'mul', 'drink'],
+        ]),
+        'EN -> KO',
+      );
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet([
+          ['Word', 'Translation', 'Tags'],
+          ['Katze', 'cat', 'animals'],
+        ]),
+        'EN -> DE',
+      );
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet([
+          ['Word', 'Translation', 'Tags'],
+          ['ignored', 'row', ''],
+        ]),
+        'Sheet1',
+      );
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet([
+          ['Word', 'Translation', 'Tags'],
+          ['legacy', 'format', ''],
+        ]),
+        'en->es',
+      );
+      const multiBytes = new Uint8Array(
+        XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer,
+      );
+
+      const partialRes = parseAndValidateImportFile({
+        fileName: 'multi.xlsx',
+        data: multiBytes,
+        selectedFromLanguage: 'fr',
+        selectedLearningLanguage: 'it',
+      });
+      expect(partialRes.ok).toBe(true);
+      expect(partialRes.ignoredLanguageSelection).toBe(true);
+      expect(partialRes.worksheets.map((w) => w.sheetTitle)).toEqual(['EN -> KO', 'EN -> DE']);
+      expect(partialRes.skippedSheets.map((s) => s.sheetName)).toEqual(['Sheet1', 'en->es']);
+      expect(partialRes.warning).toContain('Sheet1');
+      expect(partialRes.warning).toContain('en->es');
+
+      const singleWb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        singleWb,
+        XLSX.utils.aoa_to_sheet([
+          ['Word', 'Translation', 'Romanization', 'Tags'],
+          ['ねこ', 'cat', 'neko', 'animals'],
+        ]),
+        'EN -> JA',
+      );
+      const singleRes = parseAndValidateImportFile({
+        fileName: 'single.xlsx',
+        data: new Uint8Array(XLSX.write(singleWb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer),
+        selectedFromLanguage: 'en',
+        selectedLearningLanguage: 'de',
+      });
+      expect(singleRes.ok).toBe(true);
+      expect(singleRes.ignoredLanguageSelection).toBe(true);
+      expect(singleRes.worksheets.map((w) => w.sheetTitle)).toEqual(['EN -> JA']);
+      expect(singleRes.warning).toBeUndefined();
+
+      const badWb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        badWb,
+        XLSX.utils.aoa_to_sheet([
+          ['Word', 'Translation', 'Tags'],
+          ['hola', 'hello', ''],
+        ]),
+        'My Notes',
+      );
+      const badRes = parseAndValidateImportFile({
+        fileName: 'bad.xlsx',
+        data: new Uint8Array(XLSX.write(badWb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer),
+      });
+      expect(badRes.ok).toBe(false);
+      expect(badRes.worksheets).toHaveLength(0);
+      expect(badRes.warning).toMatch(/EN -> KO/);
+    });
+  });
+
+  describe('generateBaseCsvTemplate & generateBaseXlsxTemplate', () => {
     it('emits UTF-8 BOM + 4-column CSV with sample row when romanization is enabled', () => {
       const bytes = generateBaseCsvTemplate({ disableRomanization: false });
       expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
@@ -605,7 +784,7 @@ describe('spreadsheet.service', () => {
       expect(lines[1]!.split(',').length).toBe(4);
     });
 
-    it('emits UTF-8 BOM + 3-column CSV when disableRomanization is true', () => {
+    it('emits UTF-8 BOM + 3-column CSV when disableRomanization is true or course is Roman-script', () => {
       const bytes = generateBaseCsvTemplate({ disableRomanization: true });
       expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
       const text = new TextDecoder('utf-8').decode(bytes.slice(3));
@@ -613,6 +792,24 @@ describe('spreadsheet.service', () => {
       expect(lines[0]).toBe('Word,Translation,Tags');
       expect(lines.length).toBeGreaterThanOrEqual(2);
       expect(lines[1]!.split(',').length).toBe(3);
+
+      const deBytes = generateBaseCsvTemplate({ disableRomanization: false }, 'de');
+      const deText = new TextDecoder('utf-8').decode(deBytes.slice(3));
+      expect(deText.split('\r\n')[0]).toBe('Word,Translation,Tags');
+    });
+
+    it('generates XLSX template with valid EN -> KO / EN -> DE worksheet names and matching columns', () => {
+      const koBytes = generateBaseXlsxTemplate('en', 'ko');
+      const koWb = XLSX.read(koBytes, { type: 'array' });
+      expect(koWb.SheetNames).toEqual(['EN -> KO']);
+      const koRows = XLSX.utils.sheet_to_json<string[]>(koWb.Sheets['EN -> KO']!, { header: 1 });
+      expect(koRows[0]).toEqual(['Word', 'Translation', 'Romanization', 'Tags']);
+
+      const deBytes = generateBaseXlsxTemplate('en', 'de');
+      const deWb = XLSX.read(deBytes, { type: 'array' });
+      expect(deWb.SheetNames).toEqual(['EN -> DE']);
+      const deRows = XLSX.utils.sheet_to_json<string[]>(deWb.Sheets['EN -> DE']!, { header: 1 });
+      expect(deRows[0]).toEqual(['Word', 'Translation', 'Tags']);
     });
   });
 });
