@@ -6,6 +6,27 @@ import type { ControllerContext, TabView } from '../../controllers/types';
 import type { ExportOptionConfig } from '../../models/settings';
 import type { ExportFormat } from '../../models/vocab';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function createArrowIcon(doc: Document, direction: 'up' | 'down'): SVGSVGElement {
+  const svg = doc.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const path = doc.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', direction === 'up' ? 'M3.5 10L8 5.5L12.5 10' : 'M3.5 6L8 10.5L12.5 6');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '2.2');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.appendChild(path);
+
+  return svg;
+}
+
 const FORMAT_LABELS: Readonly<Record<ExportFormat, string>> = {
   csv: 'CSV',
   xlsx: 'XLSX',
@@ -118,6 +139,7 @@ export class SettingsView implements TabView {
   private renderedExportOptions: ExportOptionConfig[] | null = null;
 
   private statusBannerEl: HTMLElement | null = null;
+  private romSectionEl: HTMLElement | null = null;
   private chkSimplifyEl: HTMLInputElement | null = null;
   private chkDisableEl: HTMLInputElement | null = null;
   private inputAnkiDeckEl: HTMLInputElement | null = null;
@@ -133,6 +155,10 @@ export class SettingsView implements TabView {
 
   getController(): SettingsController {
     return this.controller;
+  }
+
+  refreshForCourse(): void {
+    this.controller.refreshForCourse();
   }
 
   mount(container: HTMLElement): void {
@@ -202,6 +228,7 @@ export class SettingsView implements TabView {
     romNote.textContent = 'Applies on next Sanitize or Sync.';
     romAccordion.panel.appendChild(romNote);
 
+    this.romSectionEl = romAccordion.handle.section;
     root.appendChild(romAccordion.handle.section);
 
     // 2. Anki accordion
@@ -406,6 +433,7 @@ export class SettingsView implements TabView {
     this.rootEl = null;
     this.container = null;
     this.statusBannerEl = null;
+    this.romSectionEl = null;
     this.chkSimplifyEl = null;
     this.chkDisableEl = null;
     this.inputAnkiDeckEl = null;
@@ -436,6 +464,10 @@ export class SettingsView implements TabView {
         this.statusBannerEl.textContent = '';
         setElementVisible(this.statusBannerEl, false);
       }
+    }
+
+    if (this.romSectionEl) {
+      setElementVisible(this.romSectionEl, state.isNonRomanCourse);
     }
 
     if (this.chkSimplifyEl) {
@@ -508,19 +540,23 @@ export class SettingsView implements TabView {
 
           const btnUp = doc.createElement('button');
           btnUp.type = 'button';
-          btnUp.className = 'btn-secondary btn-sm';
-          btnUp.textContent = 'Up';
+          btnUp.className = 'btn-secondary btn-sm export-order-btn';
           btnUp.dataset.action = 'move-up';
           btnUp.dataset.format = opt.format;
-          btnUp.setAttribute('aria-label', `Move ${opt.format.toUpperCase()} up`);
+          const upLabel = `Move ${opt.format.toUpperCase()} up`;
+          btnUp.setAttribute('aria-label', upLabel);
+          btnUp.title = upLabel;
+          btnUp.appendChild(createArrowIcon(doc, 'up'));
 
           const btnDown = doc.createElement('button');
           btnDown.type = 'button';
-          btnDown.className = 'btn-secondary btn-sm';
-          btnDown.textContent = 'Down';
+          btnDown.className = 'btn-secondary btn-sm export-order-btn';
           btnDown.dataset.action = 'move-down';
           btnDown.dataset.format = opt.format;
-          btnDown.setAttribute('aria-label', `Move ${opt.format.toUpperCase()} down`);
+          const downLabel = `Move ${opt.format.toUpperCase()} down`;
+          btnDown.setAttribute('aria-label', downLabel);
+          btnDown.title = downLabel;
+          btnDown.appendChild(createArrowIcon(doc, 'down'));
 
           controls.appendChild(btnUp);
           controls.appendChild(btnDown);

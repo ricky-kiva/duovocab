@@ -5,11 +5,21 @@ import {
   type SpreadsheetState,
 } from '../../controllers/spreadsheet.controller';
 import type { ControllerContext, TabView } from '../../controllers/types';
-import type { VocabEntry } from '../../models/vocab';
+import {
+  getLanguageName,
+  LANGUAGE_OPTIONS,
+  type LanguageOption,
+  type VocabEntry,
+} from '../../models/vocab';
 import type { RangeKind } from '../../services/spreadsheet.service';
 
 export interface SpreadsheetViewDeps extends SpreadsheetControllerDeps {
   readonly controller?: SpreadsheetController;
+}
+
+function setElementVisible(el: HTMLElement, visible: boolean): void {
+  el.hidden = !visible;
+  el.classList.toggle('is-hidden', !visible);
 }
 
 function isSafeHttpsUrl(raw: string | undefined): raw is string {
@@ -22,6 +32,27 @@ function isSafeHttpsUrl(raw: string | undefined): raw is string {
   } catch {
     return false;
   }
+}
+
+function formatLanguageDisplay(code: string): string {
+  const normalized = code.trim().toLowerCase();
+  if (!normalized) {
+    return '';
+  }
+  const name = getLanguageName(normalized);
+  return `${name} (${normalized.toUpperCase()})`;
+}
+
+function isDuoTag(tag: string): boolean {
+  return tag.trim().toLowerCase() === 'duo';
+}
+
+function getEditableTags(tags: readonly string[]): string[] {
+  return tags.filter((tag) => !isDuoTag(tag));
+}
+
+function hasProtectedDuo(entry: VocabEntry): boolean {
+  return entry.source === 'duolingo' || entry.tags.some(isDuoTag);
 }
 
 interface AccordionHandle {
@@ -97,6 +128,274 @@ function createAccordionSection(
   };
 }
 
+interface LanguageComboboxHandle {
+  readonly root: HTMLElement;
+  readonly getValue: () => string;
+  readonly setValue: (code: string) => void;
+  readonly setDisabled: (disabled: boolean) => void;
+  readonly cleanup: () => void;
+}
+
+function createLanguageCombobox(
+  doc: Document,
+  config: {
+    readonly idPrefix: string;
+    readonly label: string;
+    readonly initialCode: string;
+    readonly onChange: (code: string) => void;
+  },
+): LanguageComboboxHandle {
+  const wrapper = doc.createElement('div');
+  wrapper.className = 'field-label import-language-combobox';
+
+  const labelEl = doc.createElement('label');
+  labelEl.htmlFor = `${config.idPrefix}-input`;
+  labelEl.textContent = config.label;
+  wrapper.appendChild(labelEl);
+
+  const combobox = doc.createElement('div');
+  combobox.className = 'combobox';
+
+  const control = doc.createElement('div');
+  control.className = 'combobox-control';
+
+  const input = doc.createElement('input');
+  input.id = `${config.idPrefix}-input`;
+  input.type = 'text';
+  input.className = 'text-input combobox-input';
+  input.autocomplete = 'off';
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-controls', `${config.idPrefix}-listbox`);
+  input.placeholder = 'Search language...';
+
+  const toggleBtn = doc.createElement('button');
+  toggleBtn.type = 'button';
+  toggleBtn.className = 'combobox-toggle';
+  toggleBtn.tabIndex = -1;
+  toggleBtn.setAttribute('aria-label', `Toggle ${config.label} list`);
+  toggleBtn.textContent = '▾';
+
+  control.appendChild(input);
+  control.appendChild(toggleBtn);
+
+  const listbox = doc.createElement('ul');
+  listbox.id = `${config.idPrefix}-listbox`;
+  listbox.className = 'combobox-listbox';
+  listbox.setAttribute('role', 'listbox');
+  listbox.hidden = true;
+
+  combobox.appendChild(control);
+  combobox.appendChild(listbox);
+  wrapper.appendChild(combobox);
+
+  let selectedCode = config.initialCode.trim().toLowerCase();
+  let isOpen = false;
+  let activeIndex = -1;
+  let filtered: readonly LanguageOption[] = LANGUAGE_OPTIONS;
+
+  input.value = formatLanguageDisplay(selectedCode);
+
+  const setActiveDescendant = (): void => {
+    if (isOpen && activeIndex >= 0 && activeIndex < filtered.length) {
+      input.setAttribute('aria-activedescendant', `${config.idPrefix}-opt-${activeIndex}`);
+    } else {
+      input.removeAttribute('aria-activedescendant');
+    }
+  };
+
+  const renderOptions = (): void => {
+    const frag = doc.createDocumentFragment();
+    if (filtered.length === 0) {
+      const emptyLi = doc.createElement('li');
+      emptyLi.className = 'combobox-empty';
+      emptyLi.setAttribute('role', 'option');
+      emptyLi.setAttribute('aria-disabled', 'true');
+      emptyLi.textContent = 'No matching languages';
+      frag.appendChild(emptyLi);
+    } else {
+      filtered.forEach((opt, idx) => {
+        const li = doc.createElement('li');
+        li.id = `${config.idPrefix}-opt-${idx}`;
+        li.className = 'combobox-option';
+        li.setAttribute('role', 'option');
+        li.dataset.code = opt.code;
+        const isSelected = opt.code === selectedCode;
+        const isActive = idx === activeIndex;
+        li.classList.toggle('is-selected', isSelected);
+        li.classList.toggle('is-active', isActive);
+        li.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+        li.textContent = `${opt.name} (${opt.code.toUpperCase()})`;
+        frag.appendChild(li);
+      });
+    }
+    listbox.replaceChildren(frag);
+    setActiveDescendant();
+  };
+
+  const openList = (query?: string): void => {
+    if (input.disabled) {
+      return;
+    }
+    const q = (query ?? '').trim().toLowerCase();
+    filtered = q
+      ? LANGUAGE_OPTIONS.filter(
+          (opt) =>
+            opt.name.toLowerCase().includes(q) ||
+            opt.code.toLowerCase().includes(q) ||
+            `${opt.name} (${opt.code})`.toLowerCase().includes(q),
+        )
+      : LANGUAGE_OPTIONS;
+
+    const selectedIdx = filtered.findIndex((opt) => opt.code === selectedCode);
+    activeIndex = selectedIdx >= 0 ? selectedIdx : filtered.length > 0 ? 0 : -1;
+    isOpen = true;
+    listbox.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+    renderOptions();
+  };
+
+  const closeList = (restoreText: boolean): void => {
+    if (!isOpen && !restoreText) {
+      return;
+    }
+    isOpen = false;
+    listbox.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    if (restoreText) {
+      input.value = formatLanguageDisplay(selectedCode);
+    }
+  };
+
+  const selectOption = (opt: LanguageOption): void => {
+    selectedCode = opt.code;
+    input.value = formatLanguageDisplay(opt.code);
+    closeList(false);
+    config.onChange(opt.code);
+  };
+
+  const onFocus = (): void => {
+    openList('');
+  };
+  const onClick = (): void => {
+    if (!isOpen) {
+      openList('');
+    }
+  };
+  const onInput = (): void => {
+    openList(input.value);
+  };
+  const onToggleMouseDown = (event: Event): void => {
+    event.preventDefault();
+  };
+  const onToggleClick = (): void => {
+    if (isOpen) {
+      closeList(true);
+    } else {
+      input.focus();
+      openList('');
+    }
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!isOpen) {
+        openList('');
+        return;
+      }
+      if (filtered.length > 0) {
+        activeIndex = (activeIndex + 1) % filtered.length;
+        renderOptions();
+      }
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (!isOpen) {
+        openList('');
+        return;
+      }
+      if (filtered.length > 0) {
+        activeIndex = (activeIndex - 1 + filtered.length) % filtered.length;
+        renderOptions();
+      }
+    } else if (event.key === 'Enter') {
+      if (isOpen && activeIndex >= 0 && activeIndex < filtered.length) {
+        event.preventDefault();
+        selectOption(filtered[activeIndex]!);
+      }
+    } else if (event.key === 'Escape') {
+      if (isOpen) {
+        event.preventDefault();
+        closeList(true);
+      }
+    }
+  };
+  const onListboxMouseDown = (event: Event): void => {
+    const target = event.target as Element | null;
+    const option = target?.closest?.('li.combobox-option[data-code]') as HTMLLIElement | null;
+    if (!option || !listbox.contains(option)) {
+      return;
+    }
+    event.preventDefault();
+    const code = option.dataset.code;
+    const match = LANGUAGE_OPTIONS.find((opt) => opt.code === code);
+    if (match) {
+      selectOption(match);
+    }
+  };
+  const onFocusOut = (event: FocusEvent): void => {
+    const nextTarget = event.relatedTarget as Node | null;
+    if (isOpen && (!nextTarget || !combobox.contains(nextTarget))) {
+      closeList(true);
+    }
+  };
+  const onDocMouseDown = (event: Event): void => {
+    if (isOpen && !combobox.contains(event.target as Node | null)) {
+      closeList(true);
+    }
+  };
+
+  input.addEventListener('focus', onFocus);
+  input.addEventListener('click', onClick);
+  input.addEventListener('input', onInput);
+  input.addEventListener('keydown', onKeyDown);
+  toggleBtn.addEventListener('mousedown', onToggleMouseDown);
+  toggleBtn.addEventListener('click', onToggleClick);
+  listbox.addEventListener('mousedown', onListboxMouseDown);
+  combobox.addEventListener('focusout', onFocusOut);
+  doc.addEventListener('mousedown', onDocMouseDown);
+
+  return {
+    root: wrapper,
+    getValue: () => selectedCode,
+    setValue: (code: string) => {
+      selectedCode = code.trim().toLowerCase();
+      if (!isOpen) {
+        input.value = formatLanguageDisplay(selectedCode);
+      }
+    },
+    setDisabled: (disabled: boolean) => {
+      input.disabled = disabled;
+      toggleBtn.disabled = disabled;
+      if (disabled && isOpen) {
+        closeList(true);
+      }
+    },
+    cleanup: () => {
+      input.removeEventListener('focus', onFocus);
+      input.removeEventListener('click', onClick);
+      input.removeEventListener('input', onInput);
+      input.removeEventListener('keydown', onKeyDown);
+      toggleBtn.removeEventListener('mousedown', onToggleMouseDown);
+      toggleBtn.removeEventListener('click', onToggleClick);
+      listbox.removeEventListener('mousedown', onListboxMouseDown);
+      combobox.removeEventListener('focusout', onFocusOut);
+      doc.removeEventListener('mousedown', onDocMouseDown);
+    },
+  };
+}
+
 export class SpreadsheetView implements TabView {
   private readonly ctx: ControllerContext;
   readonly controller: SpreadsheetController;
@@ -111,23 +410,28 @@ export class SpreadsheetView implements TabView {
   private sanitizeBtn: HTMLButtonElement | null = null;
   private fillRomBtn: HTMLButtonElement | null = null;
   private importInput: HTMLInputElement | null = null;
-  private downloadTemplateBtn: HTMLButtonElement | null = null;
+  private sourceLangCombo: LanguageComboboxHandle | null = null;
+  private targetLangCombo: LanguageComboboxHandle | null = null;
+  private downloadTemplateCsvBtn: HTMLButtonElement | null = null;
+  private downloadTemplateXlsxBtn: HTMLButtonElement | null = null;
   private bulkTagForm: HTMLFormElement | null = null;
   private bulkKindSelect: HTMLSelectElement | null = null;
   private bulkStartInput: HTMLInputElement | null = null;
   private bulkEndInput: HTMLInputElement | null = null;
   private bulkTagsInput: HTMLInputElement | null = null;
   private bulkSubmitBtn: HTMLButtonElement | null = null;
+  private bulkRemoveBtn: HTMLButtonElement | null = null;
   private bannerEl: HTMLElement | null = null;
   private summaryEl: HTMLElement | null = null;
   private sheetLinkEl: HTMLAnchorElement | null = null;
   private tableEl: HTMLTableElement | null = null;
   private theadRowEl: HTMLTableRowElement | null = null;
   private tbodyEl: HTMLTableSectionElement | null = null;
+  private lastCourseKey: string | null = null;
   private lastTableEntries: readonly VocabEntry[] | null = null;
-  private lastDisableRomanization: boolean | null = null;
+  private lastIncludeRomanizationColumn: boolean | null = null;
   private lastHasLoaded: boolean | null = null;
-  private lastHeaderDisableRomanization: boolean | null = null;
+  private lastHeaderIncludeRomanizationColumn: boolean | null = null;
 
   constructor(ctx: ControllerContext, deps: SpreadsheetViewDeps = {}) {
     this.ctx = ctx;
@@ -136,6 +440,10 @@ export class SpreadsheetView implements TabView {
 
   whenReady(): Promise<void> {
     return this.initialLoadPromise ?? Promise.resolve();
+  }
+
+  refreshForCourse(): void {
+    void this.controller.refreshForCourse();
   }
 
   mount(container: HTMLElement): void {
@@ -183,7 +491,7 @@ export class SpreadsheetView implements TabView {
     toolbar.appendChild(fillRomBtn);
     actionsAccordion.panel.appendChild(toolbar);
 
-    // 2. Import accordion + template download mini notice
+    // 2. Import accordion
     const importAccordion = createAccordionSection(doc, {
       id: 'spreadsheet.import',
       panelId: 'accordion-spreadsheet-import',
@@ -191,6 +499,28 @@ export class SpreadsheetView implements TabView {
       onToggle: onAccordionToggle,
     });
     accordions.push(importAccordion.handle);
+
+    const initialState = this.controller.getState();
+    const initialFrom = initialState.fromLanguage ?? 'en';
+    const initialTarget = initialState.learningLanguage ?? 'ko';
+
+    const importLangRow = doc.createElement('div');
+    importLangRow.className = 'import-language-row';
+
+    const sourceLangCombo = createLanguageCombobox(doc, {
+      idPrefix: 'import-source-language',
+      label: 'Source',
+      initialCode: initialFrom,
+      onChange: () => undefined,
+    });
+    const targetLangCombo = createLanguageCombobox(doc, {
+      idPrefix: 'import-target-language',
+      label: 'Target',
+      initialCode: initialTarget,
+      onChange: () => undefined,
+    });
+    importLangRow.appendChild(sourceLangCombo.root);
+    importLangRow.appendChild(targetLangCombo.root);
 
     const filePickerRow = doc.createElement('div');
     filePickerRow.className = 'file-picker-row';
@@ -216,17 +546,42 @@ export class SpreadsheetView implements TabView {
     filePickerRow.appendChild(filePickerLabel);
     filePickerRow.appendChild(extsSpan);
 
-    const templateNotice = doc.createElement('div');
-    templateNotice.className = 'caption-text';
-    const downloadTemplateBtn = doc.createElement('button');
-    downloadTemplateBtn.id = 'btn-download-template';
-    downloadTemplateBtn.type = 'button';
-    downloadTemplateBtn.className = 'inline-action-btn template-download-link';
-    downloadTemplateBtn.textContent = 'Download template (.csv)';
-    templateNotice.appendChild(downloadTemplateBtn);
+    const templateRow = doc.createElement('div');
+    templateRow.className = 'template-links-row caption-text';
+    const templatePrefix = doc.createElement('span');
+    templatePrefix.textContent = 'Download template: ';
 
+    const openParenCsv = doc.createTextNode('(');
+    const downloadTemplateCsvBtn = doc.createElement('button');
+    downloadTemplateCsvBtn.id = 'btn-download-template';
+    downloadTemplateCsvBtn.type = 'button';
+    downloadTemplateCsvBtn.className = 'inline-action-btn template-download-link template-link';
+    downloadTemplateCsvBtn.textContent = '.csv';
+    const closeParenCsv = doc.createTextNode(') (');
+
+    const downloadTemplateXlsxBtn = doc.createElement('button');
+    downloadTemplateXlsxBtn.id = 'btn-download-template-xlsx';
+    downloadTemplateXlsxBtn.type = 'button';
+    downloadTemplateXlsxBtn.className = 'inline-action-btn template-download-link template-link';
+    downloadTemplateXlsxBtn.textContent = '.xlsx';
+    const closeParenXlsx = doc.createTextNode(')');
+
+    templateRow.appendChild(templatePrefix);
+    templateRow.appendChild(openParenCsv);
+    templateRow.appendChild(downloadTemplateCsvBtn);
+    templateRow.appendChild(closeParenCsv);
+    templateRow.appendChild(downloadTemplateXlsxBtn);
+    templateRow.appendChild(closeParenXlsx);
+
+    importAccordion.panel.appendChild(importLangRow);
     importAccordion.panel.appendChild(filePickerRow);
-    importAccordion.panel.appendChild(templateNotice);
+    importAccordion.panel.appendChild(templateRow);
+
+    // Subtle unobtrusive notice directly below the Import section
+    const importNotice = doc.createElement('p');
+    importNotice.className = 'caption-text import-notice';
+    importNotice.textContent =
+      'Language selections are ignored for Excel workbooks with named course sheets (e.g. EN -> KO).';
 
     // 3. Bulk Tagging accordion
     const bulkAccordion = createAccordionSection(doc, {
@@ -248,7 +603,7 @@ export class SpreadsheetView implements TabView {
     kindSelect.id = 'bulk-tag-kind';
     kindSelect.className = 'select-input';
     const rangeOptions: ReadonlyArray<{ readonly value: RangeKind; readonly label: string }> = [
-      { value: 'index', label: 'Index (1-based)' },
+      { value: 'index', label: 'Index (row 2+)' },
       { value: 'word', label: 'Word' },
       { value: 'translation', label: 'Translation' },
     ];
@@ -277,7 +632,8 @@ export class SpreadsheetView implements TabView {
     startInput.id = 'bulk-tag-start';
     startInput.type = 'text';
     startInput.className = 'text-input';
-    startInput.placeholder = 'Start';
+    startInput.value = '2';
+    startInput.placeholder = '2';
     startLabel.appendChild(startInput);
 
     const endLabel = doc.createElement('label');
@@ -287,20 +643,32 @@ export class SpreadsheetView implements TabView {
     endInput.id = 'bulk-tag-end';
     endInput.type = 'text';
     endInput.className = 'text-input';
-    endInput.placeholder = 'End';
+    endInput.placeholder = 'End row (≥ 2)';
     endLabel.appendChild(endInput);
+
+    const bulkActions = doc.createElement('div');
+    bulkActions.className = 'bulk-tag-actions full-span';
 
     const bulkSubmitBtn = doc.createElement('button');
     bulkSubmitBtn.id = 'btn-bulk-tag';
     bulkSubmitBtn.type = 'submit';
-    bulkSubmitBtn.className = 'btn-secondary full-span';
-    bulkSubmitBtn.textContent = 'Apply Bulk Tags';
+    bulkSubmitBtn.className = 'btn-secondary';
+    bulkSubmitBtn.textContent = 'Add Tags';
+
+    const bulkRemoveBtn = doc.createElement('button');
+    bulkRemoveBtn.id = 'btn-bulk-remove-tag';
+    bulkRemoveBtn.type = 'button';
+    bulkRemoveBtn.className = 'btn-secondary';
+    bulkRemoveBtn.textContent = 'Remove Tags';
+
+    bulkActions.appendChild(bulkSubmitBtn);
+    bulkActions.appendChild(bulkRemoveBtn);
 
     bulkForm.appendChild(kindLabel);
     bulkForm.appendChild(tagsLabel);
     bulkForm.appendChild(startLabel);
     bulkForm.appendChild(endLabel);
-    bulkForm.appendChild(bulkSubmitBtn);
+    bulkForm.appendChild(bulkActions);
 
     bulkAccordion.panel.appendChild(bulkForm);
 
@@ -361,6 +729,7 @@ export class SpreadsheetView implements TabView {
 
     root.appendChild(actionsAccordion.handle.section);
     root.appendChild(importAccordion.handle.section);
+    root.appendChild(importNotice);
     root.appendChild(bulkAccordion.handle.section);
     root.appendChild(bannerEl);
     root.appendChild(entriesAccordion.handle.section);
@@ -369,13 +738,17 @@ export class SpreadsheetView implements TabView {
     this.sanitizeBtn = sanitizeBtn;
     this.fillRomBtn = fillRomBtn;
     this.importInput = importInput;
-    this.downloadTemplateBtn = downloadTemplateBtn;
+    this.sourceLangCombo = sourceLangCombo;
+    this.targetLangCombo = targetLangCombo;
+    this.downloadTemplateCsvBtn = downloadTemplateCsvBtn;
+    this.downloadTemplateXlsxBtn = downloadTemplateXlsxBtn;
     this.bulkTagForm = bulkForm;
     this.bulkKindSelect = kindSelect;
     this.bulkStartInput = startInput;
     this.bulkEndInput = endInput;
     this.bulkTagsInput = tagsInput;
     this.bulkSubmitBtn = bulkSubmitBtn;
+    this.bulkRemoveBtn = bulkRemoveBtn;
     this.bannerEl = bannerEl;
     this.summaryEl = summaryEl;
     this.sheetLinkEl = sheetLinkEl;
@@ -389,22 +762,55 @@ export class SpreadsheetView implements TabView {
     const onFillRomClick = (): void => {
       void this.controller.fillRomanization();
     };
-    const onDownloadTemplateClick = (): void => {
-      void this.controller.downloadBaseTemplate();
+    const onDownloadCsvClick = (): void => {
+      void this.controller.downloadTemplate('csv');
+    };
+    const onDownloadXlsxClick = (): void => {
+      void this.controller.downloadTemplate('xlsx');
     };
     const onImportChange = (): void => {
       const file = importInput.files?.[0];
       if (!file) {
         return;
       }
-      void this.controller.importFile(file).finally(() => {
+      const fromLanguage = sourceLangCombo.getValue();
+      const learningLanguage = targetLangCombo.getValue();
+      void this.controller.importFile(file, { fromLanguage, learningLanguage }).finally(() => {
         importInput.value = '';
       });
+    };
+    const onKindChange = (): void => {
+      const kind = (kindSelect.value as RangeKind) || 'index';
+      if (kind === 'index') {
+        startInput.placeholder = '2';
+        endInput.placeholder = 'End row (≥ 2)';
+        const parsedStart = Number(startInput.value.trim());
+        if (!startInput.value.trim() || !Number.isInteger(parsedStart) || parsedStart < 2) {
+          startInput.value = '2';
+        }
+      } else {
+        startInput.placeholder = 'Start';
+        endInput.placeholder = 'End';
+        if (startInput.value.trim() === '2') {
+          startInput.value = '';
+        }
+      }
     };
     const onBulkSubmit = (event: Event): void => {
       event.preventDefault();
       const kind = (kindSelect.value as RangeKind) || 'index';
       void this.controller.bulkTag(
+        {
+          kind,
+          start: startInput.value,
+          end: endInput.value,
+        },
+        tagsInput.value,
+      );
+    };
+    const onBulkRemoveClick = (): void => {
+      const kind = (kindSelect.value as RangeKind) || 'index';
+      void this.controller.bulkRemoveTags(
         {
           kind,
           start: startInput.value,
@@ -450,8 +856,12 @@ export class SpreadsheetView implements TabView {
           void this.controller.updateRow(rowIndex, { romanization: input.value });
         }
       } else if (field === 'tags') {
-        const nextTags = parseTagList(input.value);
-        if (nextTags.join(',') !== entry.tags.join(',')) {
+        const nextEditableTags = getEditableTags(parseTagList(input.value));
+        const currentEditableTags = getEditableTags(entry.tags);
+        if (nextEditableTags.join(',') !== currentEditableTags.join(',')) {
+          const nextTags = hasProtectedDuo(entry)
+            ? ['duo', ...nextEditableTags]
+            : nextEditableTags;
           void this.controller.updateRow(rowIndex, { tags: nextTags });
         }
       }
@@ -459,18 +869,26 @@ export class SpreadsheetView implements TabView {
 
     sanitizeBtn.addEventListener('click', onSanitizeClick);
     fillRomBtn.addEventListener('click', onFillRomClick);
-    downloadTemplateBtn.addEventListener('click', onDownloadTemplateClick);
+    downloadTemplateCsvBtn.addEventListener('click', onDownloadCsvClick);
+    downloadTemplateXlsxBtn.addEventListener('click', onDownloadXlsxClick);
     importInput.addEventListener('change', onImportChange);
+    kindSelect.addEventListener('change', onKindChange);
     bulkForm.addEventListener('submit', onBulkSubmit);
+    bulkRemoveBtn.addEventListener('click', onBulkRemoveClick);
     tbody.addEventListener('change', onTbodyChange);
 
     this.cleanups = [
       ...accordions.map((acc) => acc.cleanup),
+      sourceLangCombo.cleanup,
+      targetLangCombo.cleanup,
       () => sanitizeBtn.removeEventListener('click', onSanitizeClick),
       () => fillRomBtn.removeEventListener('click', onFillRomClick),
-      () => downloadTemplateBtn.removeEventListener('click', onDownloadTemplateClick),
+      () => downloadTemplateCsvBtn.removeEventListener('click', onDownloadCsvClick),
+      () => downloadTemplateXlsxBtn.removeEventListener('click', onDownloadXlsxClick),
       () => importInput.removeEventListener('change', onImportChange),
+      () => kindSelect.removeEventListener('change', onKindChange),
       () => bulkForm.removeEventListener('submit', onBulkSubmit),
+      () => bulkRemoveBtn.removeEventListener('click', onBulkRemoveClick),
       () => tbody.removeEventListener('change', onTbodyChange),
     ];
 
@@ -520,23 +938,28 @@ export class SpreadsheetView implements TabView {
     this.sanitizeBtn = null;
     this.fillRomBtn = null;
     this.importInput = null;
-    this.downloadTemplateBtn = null;
+    this.sourceLangCombo = null;
+    this.targetLangCombo = null;
+    this.downloadTemplateCsvBtn = null;
+    this.downloadTemplateXlsxBtn = null;
     this.bulkTagForm = null;
     this.bulkKindSelect = null;
     this.bulkStartInput = null;
     this.bulkEndInput = null;
     this.bulkTagsInput = null;
     this.bulkSubmitBtn = null;
+    this.bulkRemoveBtn = null;
     this.bannerEl = null;
     this.summaryEl = null;
     this.sheetLinkEl = null;
     this.tableEl = null;
     this.theadRowEl = null;
     this.tbodyEl = null;
+    this.lastCourseKey = null;
     this.lastTableEntries = null;
-    this.lastDisableRomanization = null;
+    this.lastIncludeRomanizationColumn = null;
     this.lastHasLoaded = null;
-    this.lastHeaderDisableRomanization = null;
+    this.lastHeaderIncludeRomanizationColumn = null;
   }
 
   private render(state: SpreadsheetState): void {
@@ -550,16 +973,40 @@ export class SpreadsheetView implements TabView {
       this.sanitizeBtn.disabled = busy;
     }
     if (this.fillRomBtn) {
-      this.fillRomBtn.disabled = busy || state.disableRomanization;
+      setElementVisible(this.fillRomBtn, state.isNonRomanCourse);
+      this.fillRomBtn.disabled = busy || state.disableRomanization || !state.isNonRomanCourse;
     }
     if (this.importInput) {
       this.importInput.disabled = busy;
     }
-    if (this.downloadTemplateBtn) {
-      this.downloadTemplateBtn.disabled = busy;
+    if (this.sourceLangCombo) {
+      this.sourceLangCombo.setDisabled(busy);
+    }
+    if (this.targetLangCombo) {
+      this.targetLangCombo.setDisabled(busy);
+    }
+    if (this.downloadTemplateCsvBtn) {
+      this.downloadTemplateCsvBtn.disabled = busy;
+    }
+    if (this.downloadTemplateXlsxBtn) {
+      this.downloadTemplateXlsxBtn.disabled = busy;
     }
     if (this.bulkSubmitBtn) {
       this.bulkSubmitBtn.disabled = busy;
+    }
+    if (this.bulkRemoveBtn) {
+      this.bulkRemoveBtn.disabled = busy;
+    }
+
+    // Sync default Import language selections whenever the active course changes
+    if (state.courseKey !== this.lastCourseKey) {
+      this.lastCourseKey = state.courseKey;
+      if (state.fromLanguage && this.sourceLangCombo) {
+        this.sourceLangCombo.setValue(state.fromLanguage);
+      }
+      if (state.learningLanguage && this.targetLangCombo) {
+        this.targetLangCombo.setValue(state.learningLanguage);
+      }
     }
 
     if (this.bannerEl) {
@@ -569,7 +1016,9 @@ export class SpreadsheetView implements TabView {
         this.bannerEl.hidden = false;
       } else if (state.warning) {
         this.bannerEl.className = 'banner banner-warning';
-        this.bannerEl.textContent = state.warning;
+        this.bannerEl.textContent = state.statusMessage
+          ? `${state.statusMessage} ${state.warning}`
+          : state.warning;
         this.bannerEl.hidden = false;
       } else if (state.statusMessage) {
         this.bannerEl.className = 'banner banner-info';
@@ -585,9 +1034,13 @@ export class SpreadsheetView implements TabView {
     if (this.summaryEl) {
       const count = state.entries.length;
       const wordLabel = count === 1 ? 'word' : 'words';
-      this.summaryEl.textContent = state.hasLoaded
-        ? `Course: ${state.courseKey} · ${count} ${wordLabel}`
-        : 'Loading vocabulary...';
+      if (state.hasLoaded) {
+        this.summaryEl.textContent = `Course: ${state.courseLabel} · ${count} ${wordLabel}`;
+      } else if (state.fromLanguage && state.learningLanguage) {
+        this.summaryEl.textContent = `Course: ${state.courseLabel} · Loading...`;
+      } else {
+        this.summaryEl.textContent = 'Loading vocabulary...';
+      }
     }
 
     if (this.sheetLinkEl) {
@@ -605,17 +1058,27 @@ export class SpreadsheetView implements TabView {
     this.renderTable(doc, state);
   }
 
+  private createDuoChip(doc: Document): HTMLElement {
+    const chip = doc.createElement('strong');
+    chip.className = 'badge badge-gold tag-chip-duo tag-chip--readonly';
+    chip.setAttribute('aria-readonly', 'true');
+    chip.title = 'Protected tag (cannot be removed)';
+    chip.textContent = 'duo';
+    return chip;
+  }
+
   private createRowElement(
     doc: Document,
     idx: number,
     entry: VocabEntry,
     showRomanization: boolean,
   ): HTMLTableRowElement {
+    const sheetRowNum = idx + 2;
     const tr = doc.createElement('tr');
     tr.dataset.rowIndex = String(idx);
 
     const indexTd = doc.createElement('td');
-    indexTd.textContent = String(idx + 1);
+    indexTd.textContent = String(sheetRowNum);
     tr.appendChild(indexTd);
 
     const wordTd = doc.createElement('td');
@@ -624,7 +1087,7 @@ export class SpreadsheetView implements TabView {
     wordInput.className = 'spreadsheet-cell-input';
     wordInput.dataset.field = 'word';
     wordInput.value = entry.word;
-    wordInput.setAttribute('aria-label', `Row ${idx + 1} Word`);
+    wordInput.setAttribute('aria-label', `Row ${sheetRowNum} Word`);
     wordTd.appendChild(wordInput);
     tr.appendChild(wordTd);
 
@@ -634,7 +1097,7 @@ export class SpreadsheetView implements TabView {
     translationInput.className = 'spreadsheet-cell-input';
     translationInput.dataset.field = 'translation';
     translationInput.value = entry.translation;
-    translationInput.setAttribute('aria-label', `Row ${idx + 1} Translation`);
+    translationInput.setAttribute('aria-label', `Row ${sheetRowNum} Translation`);
     translationTd.appendChild(translationInput);
     tr.appendChild(translationTd);
 
@@ -645,25 +1108,25 @@ export class SpreadsheetView implements TabView {
       romInput.className = 'spreadsheet-cell-input';
       romInput.dataset.field = 'romanization';
       romInput.value = entry.romanization;
-      romInput.setAttribute('aria-label', `Row ${idx + 1} Romanization`);
+      romInput.setAttribute('aria-label', `Row ${sheetRowNum} Romanization`);
       romTd.appendChild(romInput);
       tr.appendChild(romTd);
     }
 
     const tagsTd = doc.createElement('td');
-    if (entry.tags.includes('duo')) {
-      const duoBadge = doc.createElement('strong');
-      duoBadge.className = 'badge badge-gold';
-      duoBadge.textContent = 'duo';
-      tagsTd.appendChild(duoBadge);
+    const tagsWrap = doc.createElement('div');
+    tagsWrap.className = 'tags-cell-wrap';
+    if (hasProtectedDuo(entry)) {
+      tagsWrap.appendChild(this.createDuoChip(doc));
     }
     const tagsInput = doc.createElement('input');
     tagsInput.type = 'text';
     tagsInput.className = 'spreadsheet-cell-input';
     tagsInput.dataset.field = 'tags';
-    tagsInput.value = entry.tags.join(', ');
-    tagsInput.setAttribute('aria-label', `Row ${idx + 1} Tags`);
-    tagsTd.appendChild(tagsInput);
+    tagsInput.value = getEditableTags(entry.tags).join(', ');
+    tagsInput.setAttribute('aria-label', `Row ${sheetRowNum} Tags`);
+    tagsWrap.appendChild(tagsInput);
+    tagsTd.appendChild(tagsWrap);
     tr.appendChild(tagsTd);
 
     return tr;
@@ -676,10 +1139,11 @@ export class SpreadsheetView implements TabView {
     entry: VocabEntry,
     showRomanization: boolean,
   ): void {
+    const sheetRowNum = idx + 2;
     tr.dataset.rowIndex = String(idx);
     const indexTd = tr.children[0] as HTMLTableCellElement | undefined;
     if (indexTd) {
-      indexTd.textContent = String(idx + 1);
+      indexTd.textContent = String(sheetRowNum);
     }
 
     const activeEl = doc.activeElement;
@@ -694,25 +1158,28 @@ export class SpreadsheetView implements TabView {
       }
     };
 
-    syncField('word', entry.word, `Row ${idx + 1} Word`);
-    syncField('translation', entry.translation, `Row ${idx + 1} Translation`);
+    syncField('word', entry.word, `Row ${sheetRowNum} Word`);
+    syncField('translation', entry.translation, `Row ${sheetRowNum} Translation`);
     if (showRomanization) {
-      syncField('romanization', entry.romanization, `Row ${idx + 1} Romanization`);
+      syncField('romanization', entry.romanization, `Row ${sheetRowNum} Romanization`);
     }
-    syncField('tags', entry.tags.join(', '), `Row ${idx + 1} Tags`);
+    syncField('tags', getEditableTags(entry.tags).join(', '), `Row ${sheetRowNum} Tags`);
 
     const tagsInput = tr.querySelector('input[data-field="tags"]') as HTMLInputElement | null;
-    const tagsTd = tagsInput?.parentElement;
-    if (tagsTd && tagsInput) {
-      const existingBadge = tagsTd.querySelector('strong.badge-gold');
-      const hasDuo = entry.tags.includes('duo');
-      if (hasDuo && !existingBadge) {
-        const duoBadge = doc.createElement('strong');
-        duoBadge.className = 'badge badge-gold';
-        duoBadge.textContent = 'duo';
-        tagsTd.insertBefore(duoBadge, tagsInput);
-      } else if (!hasDuo && existingBadge) {
-        existingBadge.remove();
+    const tagsWrap = tagsInput?.parentElement;
+    if (tagsWrap && tagsInput) {
+      const existingChips = Array.from(tagsWrap.querySelectorAll('.tag-chip-duo'));
+      const showDuo = hasProtectedDuo(entry);
+      if (showDuo && existingChips.length === 0) {
+        tagsWrap.insertBefore(this.createDuoChip(doc), tagsInput);
+      } else if (showDuo && existingChips.length > 1) {
+        for (let i = 1; i < existingChips.length; i++) {
+          existingChips[i]?.remove();
+        }
+      } else if (!showDuo && existingChips.length > 0) {
+        for (const chip of existingChips) {
+          chip.remove();
+        }
       }
     }
   }
@@ -724,18 +1191,18 @@ export class SpreadsheetView implements TabView {
 
     if (
       this.lastTableEntries === state.entries &&
-      this.lastDisableRomanization === state.disableRomanization &&
+      this.lastIncludeRomanizationColumn === state.includeRomanizationColumn &&
       this.lastHasLoaded === state.hasLoaded
     ) {
       return;
     }
 
-    const showRomanization = !state.disableRomanization;
+    const showRomanization = state.includeRomanizationColumn;
     const headers = showRomanization
       ? ['#', 'Word', 'Translation', 'Romanization', 'Tags']
       : ['#', 'Word', 'Translation', 'Tags'];
 
-    if (this.lastHeaderDisableRomanization !== state.disableRomanization) {
+    if (this.lastHeaderIncludeRomanizationColumn !== state.includeRomanizationColumn) {
       const headerFrag = doc.createDocumentFragment();
       for (const title of headers) {
         const th = doc.createElement('th');
@@ -744,7 +1211,7 @@ export class SpreadsheetView implements TabView {
         headerFrag.appendChild(th);
       }
       this.theadRowEl.replaceChildren(headerFrag);
-      this.lastHeaderDisableRomanization = state.disableRomanization;
+      this.lastHeaderIncludeRomanizationColumn = state.includeRomanizationColumn;
     }
 
     if (state.entries.length === 0) {
@@ -762,7 +1229,8 @@ export class SpreadsheetView implements TabView {
         this.tbodyEl.querySelectorAll('tr[data-row-index]'),
       ) as HTMLTableRowElement[];
       const canPatchInPlace =
-        this.lastDisableRomanization === state.disableRomanization && existingRows.length > 0;
+        this.lastIncludeRomanizationColumn === state.includeRomanizationColumn &&
+        existingRows.length > 0;
 
       if (!canPatchInPlace) {
         const bodyFrag = doc.createDocumentFragment();
@@ -787,7 +1255,7 @@ export class SpreadsheetView implements TabView {
     }
 
     this.lastTableEntries = state.entries;
-    this.lastDisableRomanization = state.disableRomanization;
+    this.lastIncludeRomanizationColumn = state.includeRomanizationColumn;
     this.lastHasLoaded = state.hasLoaded;
   }
 }
