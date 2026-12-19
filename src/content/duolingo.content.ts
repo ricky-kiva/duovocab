@@ -1,8 +1,9 @@
 import {
+  doesCoursePairMatch,
   DuolingoAuthError,
   extractJwtFromCookieString,
   extractUserIdFromJwt,
-  fetchCourseLexemesDirect,
+  fetchCourseLexemesWithContext,
   fetchUserAndCoursesDirect,
   scrapePracticeHubDom,
   type DuolingoAuthResponse,
@@ -87,7 +88,7 @@ export async function handleDuolingoContentMessage(
   }
 
   try {
-    const lexemes = await fetchCourseLexemesDirect(
+    const { lexemes, currentCoursePair } = await fetchCourseLexemesWithContext(
       userId,
       request.fromLanguage,
       request.learningLanguage,
@@ -98,7 +99,12 @@ export async function handleDuolingoContentMessage(
         random: deps.random,
       },
     );
-    if (lexemes.length === 0 && doc && pathname.includes('/practice-hub/words')) {
+    if (
+      lexemes.length === 0 &&
+      doc &&
+      pathname.includes('/practice-hub/words') &&
+      doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
+    ) {
       const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
       if (scraped.length > 0) {
         return {

@@ -1090,6 +1090,86 @@ describe('duolingo.content.ts bridge', () => {
     });
   });
 
+  it('does NOT scrape Korean words from /practice-hub/words DOM when requested course is German (en->de)', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // currentCourse is Korean (en->ko), NOT German (en->de)!
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourse: {
+            fromLanguage: 'en',
+            learningLanguage: 'ko',
+            pathSectioned: [
+              {
+                units: [
+                  {
+                    levels: [
+                      {
+                        finishedLevels: 1,
+                        finishedSessions: 4,
+                        pathLevelMetadata: { skillId: 'korean-skill-1' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      // POST /courses/de/en/learned-lexemes returns empty
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [],
+          pagination: { totalLexemes: 0, nextStartIndex: null },
+        }),
+      )
+      // GET fallback /courses/de/en/learned-lexemes returns empty
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [],
+          pagination: { totalLexemes: 0, nextStartIndex: null },
+        }),
+      );
+
+    document.body.innerHTML = `
+      <main>
+        <ul>
+          <li class="_2g-qq"><div><h3>하얀색</h3><p>white</p></div></li>
+        </ul>
+      </main>
+    `;
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'de',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        doc: document,
+        pathname: '/practice-hub/words',
+      },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [],
+    });
+    // Verify we used nested pathSectioned fields query without unsupported `skills` field
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.not.stringContaining(',skills'),
+      expect.anything(),
+    );
+  });
+
   it('returns API error instead of empty DOM success when API returns HTTP 404 and /practice-hub/words DOM yields 0 words', async () => {
     const jwt = createFakeJwt({ sub: '321' });
     const fetchMock = vi

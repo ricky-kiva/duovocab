@@ -565,10 +565,15 @@ function collectCourseProgressedSkills(
 ): void {
   if (Array.isArray(course.pathSectioned)) {
     for (const section of course.pathSectioned) {
-      if (!isRecord(section) || !Array.isArray(section.units)) {
+      if (!isRecord(section)) {
         continue;
       }
-      for (const unit of section.units) {
+      const units = Array.isArray(section.units)
+        ? section.units
+        : Array.isArray(section.levels)
+          ? [section]
+          : [];
+      for (const unit of units) {
         if (!isRecord(unit) || !Array.isArray(unit.levels)) {
           continue;
         }
@@ -677,7 +682,49 @@ export function parseProgressedSkills(
   return result;
 }
 
-async function fetchProgressedSkillsDirect(
+export interface CourseLexemesWithContext {
+  readonly lexemes: readonly DuolingoLexeme[];
+  readonly currentCoursePair: {
+    readonly fromLanguage: string;
+    readonly learningLanguage: string;
+  } | null;
+}
+
+function extractCurrentCoursePair(
+  body: unknown,
+): { readonly fromLanguage: string; readonly learningLanguage: string } | null {
+  if (!isRecord(body) || !isRecord(body.currentCourse)) {
+    return null;
+  }
+  const fromLanguage =
+    typeof body.currentCourse.fromLanguage === 'string'
+      ? body.currentCourse.fromLanguage.trim().toLowerCase()
+      : '';
+  const learningLanguage =
+    typeof body.currentCourse.learningLanguage === 'string'
+      ? body.currentCourse.learningLanguage.trim().toLowerCase()
+      : '';
+  if (!fromLanguage || !learningLanguage) {
+    return null;
+  }
+  return { fromLanguage, learningLanguage };
+}
+
+export function doesCoursePairMatch(
+  pair: { readonly fromLanguage: string; readonly learningLanguage: string } | null,
+  fromLanguage: string,
+  learningLanguage: string,
+): boolean {
+  if (pair === null) {
+    return true;
+  }
+  return (
+    pair.fromLanguage === fromLanguage.trim().toLowerCase() &&
+    pair.learningLanguage === learningLanguage.trim().toLowerCase()
+  );
+}
+
+async function fetchCourseContextDirect(
   userId: string,
   fromLanguage: string,
   learningLanguage: string,
@@ -687,10 +734,17 @@ async function fetchProgressedSkillsDirect(
     readonly timeoutMs?: number;
     readonly signal?: AbortSignal;
   },
-): Promise<ProgressedSkillPayload[]> {
+): Promise<{
+  readonly skills: ProgressedSkillPayload[];
+  readonly currentCoursePair: {
+    readonly fromLanguage: string;
+    readonly learningLanguage: string;
+  } | null;
+}> {
+  // Match Duolingo's nested pathSectioned fields query without unsupported `skills` field.
   const url =
     `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(userId)}` +
-    `?fields=courses,currentCourse{fromLanguage,learningLanguage,pathSectioned,skills}`;
+    `?fields=currentCourse{fromLanguage,learningLanguage,pathSectioned{units{levels{finishedLevels,finishedSessions,pathLevelClientData{skillId,skillIds},pathLevelMetadata{skillId}}}}}`;
   const cleanJwt = opts.jwtToken?.trim();
   const init: RequestInit = cleanJwt
     ? {
@@ -711,30 +765,28 @@ async function fetchProgressedSkillsDirect(
       opts.signal,
     );
     if (!response.ok) {
-      return [];
+      return { skills: [], currentCoursePair: null };
     }
     const body: unknown = await response.json();
-    return parseProgressedSkills(body, fromLanguage, learningLanguage);
+    return {
+      skills: parseProgressedSkills(body, fromLanguage, learningLanguage),
+      currentCoursePair: extractCurrentCoursePair(body),
+    };
   } catch {
-    return [];
+    return { skills: [], currentCoursePair: null };
   }
 }
 
 /**
- * Fetches all learned lexemes for a course via paginated API calls (`limit=50`),
- * with randomized inter-page jitter (`[350, 750]` ms) and exponential backoff on `429`/`5xx`.
- * Throws `DuolingoAuthError` on `401`/`403`.
- *
- * Uses `POST ?sortBy=LEARNED_DATE` with `{ lastTotalLexemeCount, progressedSkills }` matching
- * Duolingo's live `/practice-hub/words` client, falling back to `GET ?sortBy=ALPHABETICAL`
- * if `POST` returns `405` or an empty page-0 array.
+ * Fetches learned lexemes along with the user's active Duolingo course pair so callers can
+ * avoid falling back to a mismatched `/practice-hub/words` tab DOM.
  */
-export async function fetchCourseLexemesDirect(
+export async function fetchCourseLexemesWithContext(
   userId: string,
   fromLanguage: string,
   learningLanguage: string,
   opts?: FetchOptions,
-): Promise<readonly DuolingoLexeme[]> {
+): Promise<CourseLexemesWithContext> {
   const minJitterMs = opts?.minJitterMs ?? DEFAULT_MIN_JITTER_MS;
   const maxJitterMs = opts?.maxJitterMs ?? DEFAULT_MAX_JITTER_MS;
   const maxRetries = Math.max(0, opts?.maxRetries ?? DEFAULT_MAX_RETRIES);
@@ -750,14 +802,16 @@ export async function fetchCourseLexemesDirect(
   const collected: DuolingoLexeme[] = [];
   const cleanJwt = opts?.jwtToken?.trim();
   const lastTotalLexemeCount = opts?.lastTotalLexemeCount ?? 0;
-  const progressedSkills =
-    opts?.progressedSkills ??
-    (await fetchProgressedSkillsDirect(userId, fromLanguage, learningLanguage, {
-      fetchFn,
-      jwtToken: cleanJwt,
-      timeoutMs: opts?.timeoutMs,
-      signal: opts?.signal,
-    }));
+  const context =
+    opts?.progressedSkills !== undefined
+      ? { skills: [...opts.progressedSkills], currentCoursePair: null }
+      : await fetchCourseContextDirect(userId, fromLanguage, learningLanguage, {
+          fetchFn,
+          jwtToken: cleanJwt,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+        });
+  const progressedSkills = context.skills;
 
   let offset = 0;
   let method: 'POST' | 'GET' = 'POST';
@@ -905,7 +959,25 @@ export async function fetchCourseLexemesDirect(
     await sleep(computeJitterDelay(minJitterMs, maxJitterMs, random));
   }
 
-  return deduplicateLexemes(collected);
+  return {
+    lexemes: deduplicateLexemes(collected),
+    currentCoursePair: context.currentCoursePair,
+  };
+}
+
+/**
+ * Fetches all learned lexemes for a course via paginated API calls (`limit=50`),
+ * with randomized inter-page jitter (`[350, 750]` ms) and exponential backoff on `429`/`5xx`.
+ * Throws `DuolingoAuthError` on `401`/`403`.
+ */
+export async function fetchCourseLexemesDirect(
+  userId: string,
+  fromLanguage: string,
+  learningLanguage: string,
+  opts?: FetchOptions,
+): Promise<readonly DuolingoLexeme[]> {
+  const result = await fetchCourseLexemesWithContext(userId, fromLanguage, learningLanguage, opts);
+  return result.lexemes;
 }
 
 function readElementText(el: Element | null | undefined): string {
@@ -1262,13 +1334,13 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
       };
 
       try {
-        const lexemes = await fetchCourseLexemesDirect(
+        const { lexemes, currentCoursePair } = await fetchCourseLexemesWithContext(
           auth.userId,
           fromLanguage,
           learningLanguage,
           mergedOpts,
         );
-        if (lexemes.length === 0) {
+        if (lexemes.length === 0 && doesCoursePairMatch(currentCoursePair, fromLanguage, learningLanguage)) {
           const doc = this.getDocument();
           if (doc && this.isPracticeHubWordsPage()) {
             const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
