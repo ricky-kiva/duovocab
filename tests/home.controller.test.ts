@@ -319,7 +319,7 @@ describe('HomeController & HomeView', () => {
       expect(input.getAttribute('role')).toBe('combobox');
       expect(input.getAttribute('aria-autocomplete')).toBe('list');
       expect(input.getAttribute('aria-expanded')).toBe('false');
-      expect(input.value).toBe('Spanish (es)');
+      expect(input.value).toBe('🇪🇸 Spanish (es)');
       expect(h.courseChanges.at(-1)).toEqual(SPANISH_COURSE);
 
       view.unmount();
@@ -389,9 +389,9 @@ describe('HomeController & HomeView', () => {
     const allOptions = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
     expect(allOptions).toHaveLength(3);
     expect(allOptions.map((o) => o.textContent)).toEqual([
-      'Korean (ko)',
-      'Spanish (es)',
-      'French (fr)',
+      '🇰🇷 Korean (ko)',
+      '🇪🇸 Spanish (es)',
+      '🇫🇷 French (fr)',
     ]);
     expect(allOptions[0]?.classList.contains('is-selected')).toBe(true);
     expect(allOptions[0]?.getAttribute('aria-selected')).toBe('true');
@@ -401,7 +401,14 @@ describe('HomeController & HomeView', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     const filtered = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
     expect(filtered).toHaveLength(1);
-    expect(filtered[0]?.textContent).toBe('French (fr)');
+    expect(filtered[0]?.textContent).toBe('🇫🇷 French (fr)');
+
+    // Type to filter by full title regardless of flag prefix
+    input.value = 'korean';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const filteredByTitle = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
+    expect(filteredByTitle).toHaveLength(1);
+    expect(filteredByTitle[0]?.textContent).toBe('🇰🇷 Korean (ko)');
 
     // No matches shows .combobox-empty
     input.value = 'zzz-nope';
@@ -427,7 +434,7 @@ describe('HomeController & HomeView', () => {
 
     expect(listbox.hidden).toBe(true);
     expect(input.getAttribute('aria-expanded')).toBe('false');
-    expect(input.value).toBe('Spanish (es)');
+    expect(input.value).toBe('🇪🇸 Spanish (es)');
     const saved = await h.storageRepo.getSettings();
     expect(saved.selectedCourseId).toBe(SPANISH_COURSE.id);
     expect(saved.selectedFromLanguage).toBe('en');
@@ -441,7 +448,7 @@ describe('HomeController & HomeView', () => {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(listbox.hidden).toBe(true);
-    expect(input.value).toBe('Spanish (es)');
+    expect(input.value).toBe('🇪🇸 Spanish (es)');
 
     // Click outside closes dropdown
     toggleBtn.click();
@@ -456,7 +463,7 @@ describe('HomeController & HomeView', () => {
     ) as HTMLElement;
     frenchOption.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     await flushMicrotasks();
-    expect(input.value).toBe('French (fr)');
+    expect(input.value).toBe('🇫🇷 French (fr)');
     expect((await h.storageRepo.getSettings()).selectedCourseId).toBe(FRENCH_COURSE.id);
 
     view.unmount();
@@ -681,14 +688,21 @@ describe('HomeController & HomeView', () => {
 
     const btns1 = Array.from(exportContainer.querySelectorAll('button')) as HTMLButtonElement[];
     expect(btns1.map((b) => b.dataset.format)).toEqual(['csv', 'xlsx', 'apkg']);
-    expect(btns1.map((b) => b.textContent?.trim())).toEqual(['CSV', 'XLSX', 'APKG']);
+    expect(btns1.map((b) => b.textContent?.trim())).toEqual(['CSV', 'XLSX', 'APKG (Anki)']);
     for (const btn of btns1) {
       expect(btn.classList.contains('export-btn')).toBe(true);
       expect(btn.querySelector('svg')).not.toBeNull();
       expect(btn.textContent?.toUpperCase()).not.toContain('EXPORT');
-      expect(btn.getAttribute('aria-label')).toMatch(/^Export (CSV|XLSX|APKG|TSV)$/);
+      expect(btn.getAttribute('aria-label')).toMatch(/^Export (CSV|XLSX|APKG \(Anki\)|TSV)$/);
       expect(btn.getAttribute('title')).toBe(btn.getAttribute('aria-label'));
     }
+
+    const apkgBtn = btns1[2]!;
+    expect(apkgBtn.getAttribute('aria-label')).toBe('Export APKG (Anki)');
+    expect(apkgBtn.querySelector('.export-btn-sublabel')?.textContent).toBe(' (Anki)');
+    const ankiStarPath =
+      'M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z';
+    expect(apkgBtn.querySelector('svg path')?.getAttribute('d')).toBe(ankiStarPath);
     expect((c1.querySelector('#toggle-include-non-duo') as HTMLInputElement).hidden).toBe(true);
     v1.unmount();
 
@@ -716,7 +730,7 @@ describe('HomeController & HomeView', () => {
 
     const btns2 = Array.from(c2.querySelectorAll('#export-buttons button')) as HTMLButtonElement[];
     expect(btns2.map((b) => b.dataset.format)).toEqual(['tsv', 'xlsx', 'apkg']);
-    expect(btns2.map((b) => b.textContent?.trim())).toEqual(['TSV', 'XLSX', 'APKG']);
+    expect(btns2.map((b) => b.textContent?.trim())).toEqual(['TSV', 'XLSX', 'APKG (Anki)']);
 
     const toggle = c2.querySelector('#toggle-include-non-duo') as HTMLInputElement;
     expect(toggle.hidden).toBe(false);
@@ -1020,7 +1034,7 @@ describe('HomeController & HomeView', () => {
     input.focus();
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('.combobox-option')?.textContent).toBe(
-      '<img src=x onerror=alert(1)> (ko)',
+      '🇰🇷 <img src=x onerror=alert(1)> (ko)',
     );
     view.unmount();
   });
@@ -1174,5 +1188,29 @@ describe('HomeController & HomeView', () => {
     await initPromise;
 
     expect(ctrl.getState().accordionStates['home.export']).toBe(false);
+  });
+  it('uses fallback globe emoji for unknown course language codes and maps subtags', async () => {
+    const h = await createTestHarness({
+      courses: [
+        { id: 'UNKNOWN_1', title: 'Klingon', fromLanguage: 'en', learningLanguage: 'tlh' },
+        { id: 'ZH_TW', title: 'Chinese (Traditional)', fromLanguage: 'en', learningLanguage: 'zh-TW' },
+      ],
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const view = createHomeView(h.ctx, h.controllerOpts);
+    view.mount(container);
+    await flushMicrotasks();
+
+    const input = container.querySelector('.combobox-input') as HTMLInputElement;
+    expect(input.value).toBe('🌐 Klingon (tlh)');
+    input.focus();
+    const options = Array.from(container.querySelectorAll('.combobox-option'));
+    expect(options.map((o) => o.textContent)).toEqual([
+      '🌐 Klingon (tlh)',
+      '🇨🇳 Chinese (Traditional) (zh-TW)',
+    ]);
+    view.unmount();
+    container.remove();
   });
 });

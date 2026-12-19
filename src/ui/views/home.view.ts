@@ -17,13 +17,83 @@ export interface HomeViewOptions extends HomeControllerOptions {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const EXPORT_FORMAT_META: Readonly<
-  Record<ExportFormat, { readonly label: string; readonly ariaLabel: string }>
+  Record<
+    ExportFormat,
+    { readonly label: string; readonly sublabel?: string; readonly ariaLabel: string }
+  >
 > = {
   csv: { label: 'CSV', ariaLabel: 'Export CSV' },
   xlsx: { label: 'XLSX', ariaLabel: 'Export XLSX' },
-  apkg: { label: 'APKG', ariaLabel: 'Export APKG' },
+  apkg: { label: 'APKG', sublabel: ' (Anki)', ariaLabel: 'Export APKG (Anki)' },
   tsv: { label: 'TSV', ariaLabel: 'Export TSV' },
 };
+
+const LANGUAGE_FLAGS: Readonly<Record<string, string>> = {
+  ko: '🇰🇷',
+  ja: '🇯🇵',
+  zh: '🇨🇳',
+  'zh-cn': '🇨🇳',
+  'zh-hans': '🇨🇳',
+  'zh-tw': '🇨🇳',
+  'zh-hant': '🇨🇳',
+  zs: '🇨🇳',
+  es: '🇪🇸',
+  fr: '🇫🇷',
+  de: '🇩🇪',
+  it: '🇮🇹',
+  pt: '🇧🇷',
+  'pt-br': '🇧🇷',
+  'pt-pt': '🇵🇹',
+  ru: '🇷🇺',
+  ar: '🇸🇦',
+  hi: '🇮🇳',
+  nl: '🇳🇱',
+  dn: '🇳🇱',
+  sv: '🇸🇪',
+  no: '🇳🇴',
+  nb: '🇳🇴',
+  da: '🇩🇰',
+  fi: '🇫🇮',
+  pl: '🇵🇱',
+  tr: '🇹🇷',
+  vi: '🇻🇳',
+  th: '🇹🇭',
+  id: '🇮🇩',
+  el: '🇬🇷',
+  he: '🇮🇱',
+  uk: '🇺🇦',
+  cs: '🇨🇿',
+  ro: '🇷🇴',
+  hu: '🇭🇺',
+  en: '🇺🇸',
+  ga: '🇮🇪',
+  cy: '🏴󠁧󠁢󠁷󠁬󠁳󠁿',
+  gd: '🏴󠁧󠁢󠁳󠁣󠁴󠁿',
+  ca: '🇪🇸',
+  eo: '🌍',
+  la: '🏛️',
+  sw: '🇰🇪',
+  zu: '🇿🇦',
+  yi: '🇮🇱',
+  ht: '🇭🇹',
+  haw: '🇺🇸',
+  nv: '🇺🇸',
+  tl: '🇵🇭',
+  kl: '🇬🇱',
+};
+
+function getLanguageFlag(languageCode: string): string {
+  const normalized = languageCode.trim().toLowerCase();
+  if (!normalized) {
+    return '🌐';
+  }
+  const exact = LANGUAGE_FLAGS[normalized];
+  if (exact) {
+    return exact;
+  }
+  const base = normalized.split(/[-_]/)[0] ?? '';
+  return LANGUAGE_FLAGS[base] ?? '🌐';
+}
 
 interface AccordionElements {
   readonly id: string;
@@ -41,7 +111,9 @@ function setElementVisible(el: HTMLElement | null, visible: boolean): void {
 }
 
 function formatCourseLabel(course: DuolingoCourse | null): string {
-  return course ? `${course.title} (${course.learningLanguage})` : '';
+  return course
+    ? `${getLanguageFlag(course.learningLanguage)} ${course.title} (${course.learningLanguage})`
+    : '';
 }
 
 function createSvgIcon(
@@ -88,11 +160,7 @@ function createAnkiIcon(doc: Document): SVGSVGElement {
 
 function createExportFormatIcon(doc: Document, format: ExportFormat): SVGSVGElement {
   if (format === 'apkg') {
-    return createSvgIcon(doc, [
-      'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z',
-      'M3.27 6.96L12 12.01l8.73-5.05',
-      'M12 22.08V12',
-    ]);
+    return createAnkiIcon(doc);
   }
   if (format === 'xlsx') {
     return createSvgIcon(doc, [
@@ -540,6 +608,12 @@ export function createHomeView(
         btn.appendChild(createExportFormatIcon(doc, option.format));
         const label = doc.createElement('span');
         label.textContent = meta.label;
+        if (meta.sublabel) {
+          const sublabel = doc.createElement('span');
+          sublabel.className = 'export-btn-sublabel';
+          sublabel.textContent = meta.sublabel;
+          label.appendChild(sublabel);
+        }
         btn.appendChild(label);
         btn.addEventListener('click', () => {
           void controller.exportFormat(option.format);
