@@ -6,15 +6,12 @@ import {
   type ConnectionState,
   type ExportOptionConfig,
 } from '../models/settings';
-import type { BackgroundGoogleAuthResponse } from '../models/sync';
 import type { ExportFormat } from '../models/vocab';
 import type { ControllerContext } from './types';
 
 export interface SettingsState {
   readonly settings: AppSettings;
   readonly connections: ConnectionState;
-  readonly redirectUrl: string;
-  readonly defaultGoogleClientId: string;
   readonly statusMessage?: string;
   readonly errorMessage?: string;
 }
@@ -25,69 +22,11 @@ export type SettingsUpdatePatch = Partial<
     | 'simplifyRomanization'
     | 'disableRomanization'
     | 'ankiDeckTitle'
-    | 'hideHomeConnections'
-    | 'googleClientId'
     | 'includeNonDuolingoWords'
   >
 >;
 
 export type SettingsStateListener = (state: SettingsState) => void;
-
-export interface SettingsControllerDeps {
-  readonly getRedirectUrl?: () => string;
-  readonly defaultGoogleClientId?: string;
-}
-
-interface ExtensionIdentityGlobalShape {
-  readonly browser?: {
-    readonly identity?: {
-      readonly getRedirectURL?: (path?: string) => string;
-    };
-  };
-  readonly chrome?: {
-    readonly identity?: {
-      readonly getRedirectURL?: (path?: string) => string;
-    };
-  };
-}
-
-const REDIRECT_URL_FALLBACK = 'Unavailable (open inside browser extension popup)';
-
-function resolveEnvDefaultGoogleClientId(): string {
-  const env = (import.meta as unknown as { readonly env?: { readonly VITE_GOOGLE_CLIENT_ID?: string } }).env;
-  return typeof env?.VITE_GOOGLE_CLIENT_ID === 'string' ? env.VITE_GOOGLE_CLIENT_ID.trim() : '';
-}
-
-function resolveExtensionRedirectUrl(customGetter?: () => string): string {
-  if (customGetter) {
-    try {
-      const value = customGetter().trim();
-      if (value.length > 0) {
-        return value;
-      }
-    } catch {
-      return REDIRECT_URL_FALLBACK;
-    }
-  }
-
-  const g = globalThis as unknown as ExtensionIdentityGlobalShape;
-  const getters = [g.browser?.identity?.getRedirectURL, g.chrome?.identity?.getRedirectURL];
-  for (const getter of getters) {
-    if (typeof getter !== 'function') {
-      continue;
-    }
-    try {
-      const value = getter().trim();
-      if (value.length > 0) {
-        return value;
-      }
-    } catch {
-      // Fall through to next available API or fallback string
-    }
-  }
-
-  return REDIRECT_URL_FALLBACK;
-}
 
 function ensureAllExportFormats(options: readonly ExportOptionConfig[]): ExportOptionConfig[] {
   const result: ExportOptionConfig[] = [];
@@ -112,24 +51,17 @@ function ensureAllExportFormats(options: readonly ExportOptionConfig[]): ExportO
 
 export class SettingsController {
   private readonly ctx: ControllerContext;
-  private readonly deps: SettingsControllerDeps;
   private readonly listeners = new Set<SettingsStateListener>();
   private state: SettingsState;
 
-  constructor(ctx: ControllerContext, deps: SettingsControllerDeps = {}) {
+  constructor(ctx: ControllerContext) {
     this.ctx = ctx;
-    this.deps = deps;
     this.state = {
       settings: {
         ...DEFAULT_APP_SETTINGS,
         exportOptions: DEFAULT_EXPORT_OPTIONS.map((opt) => ({ ...opt })),
       },
       connections: { ...DEFAULT_CONNECTION_STATE },
-      redirectUrl: resolveExtensionRedirectUrl(deps.getRedirectUrl),
-      defaultGoogleClientId:
-        deps.defaultGoogleClientId !== undefined
-          ? deps.defaultGoogleClientId.trim()
-          : resolveEnvDefaultGoogleClientId(),
     };
   }
 
@@ -163,7 +95,6 @@ export class SettingsController {
         ...this.state,
         settings,
         connections,
-        redirectUrl: resolveExtensionRedirectUrl(this.deps.getRedirectUrl),
         statusMessage: undefined,
         errorMessage: undefined,
       };
@@ -219,14 +150,6 @@ export class SettingsController {
                 : DEFAULT_APP_SETTINGS.ankiDeckTitle,
           }
         : {}),
-      ...(patch.googleClientId !== undefined
-        ? {
-            googleClientId:
-              patch.googleClientId.trim().length > 0
-                ? patch.googleClientId.trim()
-                : undefined,
-          }
-        : {}),
     };
 
     return this.persistSettingsPatch(normalizedPatch);
@@ -264,118 +187,6 @@ export class SettingsController {
     return this.persistSettingsPatch({
       exportOptions: reordered,
     });
-  }
-
-  async connectGoogle(): Promise<SettingsState> {
-    const clientId =
-      this.state.settings.googleClientId?.trim() || this.state.defaultGoogleClientId;
-    if (!clientId) {
-      const message =
-        'Google OAuth Client ID is required. Enter your Client ID in Settings first.';
-      const nextState: SettingsState = {
-        ...this.state,
-        statusMessage: undefined,
-        errorMessage: message,
-      };
-      this.setState(nextState);
-      this.ctx.onLoadingChange({ loading: false, error: message });
-      return nextState;
-    }
-
-    this.ctx.onLoadingChange({ loading: true, label: 'Connecting Google Sheets...' });
-    try {
-      const authResponse = await this.ctx.sendBackgroundMessage<BackgroundGoogleAuthResponse>({
-        type: 'DUOVOCAB_GOOGLE_AUTH',
-        interactive: true,
-        clientId,
-      });
-
-      if (!authResponse.ok) {
-        const nextState: SettingsState = {
-          ...this.state,
-          statusMessage: undefined,
-          errorMessage: authResponse.error,
-        };
-        this.setState(nextState);
-        this.ctx.onLoadingChange({ loading: false, error: authResponse.error });
-        return nextState;
-      }
-
-      const updatedConnections = await this.ctx.storageRepo.saveConnectionState({
-        googleSheetsConnected: true,
-        googleAccessToken: authResponse.accessToken,
-        googleTokenExpiresAt: authResponse.expiresAt,
-      });
-
-      await this.ctx.onConnectionsChanged(updatedConnections);
-
-      const nextState: SettingsState = {
-        ...this.state,
-        connections: updatedConnections,
-        statusMessage: 'Connected to Google Sheets.',
-        errorMessage: undefined,
-      };
-      this.setState(nextState);
-      this.ctx.onLoadingChange({ loading: false, error: '' });
-      return nextState;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Google authentication failed.';
-      const nextState: SettingsState = {
-        ...this.state,
-        statusMessage: undefined,
-        errorMessage: message,
-      };
-      this.setState(nextState);
-      this.ctx.onLoadingChange({ loading: false, error: message });
-      return nextState;
-    }
-  }
-
-  async connectAnki(): Promise<SettingsState> {
-    this.ctx.onLoadingChange({ loading: true, label: 'Checking AnkiConnect...' });
-    try {
-      const baseUrl = this.state.connections.ankiConnectUrl || DEFAULT_CONNECTION_STATE.ankiConnectUrl;
-      const version = await this.ctx.ankiRepo.checkConnection(baseUrl);
-      if (version === null) {
-        const message =
-          'Could not reach AnkiConnect. Open Anki with AnkiConnect installed and try again.';
-        const nextState: SettingsState = {
-          ...this.state,
-          statusMessage: undefined,
-          errorMessage: message,
-        };
-        this.setState(nextState);
-        this.ctx.onLoadingChange({ loading: false, error: message });
-        return nextState;
-      }
-
-      const updatedConnections = await this.ctx.storageRepo.saveConnectionState({
-        ankiConnectConnected: true,
-        ankiConnectUrl: baseUrl,
-      });
-
-      await this.ctx.onConnectionsChanged(updatedConnections);
-
-      const nextState: SettingsState = {
-        ...this.state,
-        connections: updatedConnections,
-        statusMessage: `Connected to AnkiConnect (v${version}).`,
-        errorMessage: undefined,
-      };
-      this.setState(nextState);
-      this.ctx.onLoadingChange({ loading: false, error: '' });
-      return nextState;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to connect to AnkiConnect.';
-      const nextState: SettingsState = {
-        ...this.state,
-        statusMessage: undefined,
-        errorMessage: message,
-      };
-      this.setState(nextState);
-      this.ctx.onLoadingChange({ loading: false, error: message });
-      return nextState;
-    }
   }
 
   async disconnectGoogle(): Promise<SettingsState> {

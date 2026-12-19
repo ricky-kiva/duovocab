@@ -11,8 +11,8 @@ import {
 import { SettingsController } from '../src/controllers/settings.controller';
 import { createSettingsView } from '../src/ui/views/settings.view';
 import { initPopupShell } from '../src/ui/popup';
-import type { ConnectionState } from '../src/models/settings';
-import type { BackgroundGoogleAuthResponse, BackgroundRequest, OperationStatus } from '../src/models/sync';
+import { DEFAULT_GOOGLE_CLIENT_ID, type ConnectionState } from '../src/models/settings';
+import type { BackgroundRequest, OperationStatus } from '../src/models/sync';
 import type { AnkiRepository } from '../src/repositories/anki.repo';
 import type {
   DuolingoAuthResponse,
@@ -278,8 +278,32 @@ describe('background.controller', () => {
     );
     expect(missingClient).toEqual({
       ok: false,
-      error: expect.stringMatching(/Client ID/i),
+      error: 'Google OAuth Client ID is not configured.',
     });
+
+    const launchWithDefault = vi.fn(
+      async (details: { url: string; interactive: boolean }) => {
+        void details;
+        return 'https://ext-id.chromiumapp.org/#access_token=tok-default&expires_in=3600';
+      },
+    );
+    const defaultClientRes = await handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: '   ' },
+      {
+        identityApi: {
+          getRedirectURL: () => 'https://ext-id.chromiumapp.org/',
+          launchWebAuthFlow: launchWithDefault,
+        },
+        now: () => 1_000_000,
+      },
+    );
+    expect(defaultClientRes).toEqual({
+      ok: true,
+      accessToken: 'tok-default',
+      expiresAt: 1_000_000 + 3600 * 1000,
+    });
+    const usedUrl = new URL(launchWithDefault.mock.calls[0]?.[0]?.url ?? '');
+    expect(usedUrl.searchParams.get('client_id')).toBe(DEFAULT_GOOGLE_CLIENT_ID);
 
     const flowRejected = await handleBackgroundRequest(
       { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-1' },
@@ -417,47 +441,39 @@ describe('background.controller', () => {
 });
 
 describe('SettingsController', () => {
-  it('initializes settings, connections, and redirectUrl safely', async () => {
+  it('initializes settings and connections with CSV/XLSX/APKG/TSV export order', async () => {
     const { ctx } = createTestContext();
-    const controller = new SettingsController(ctx, {
-      getRedirectUrl: () => 'https://abc123.chromiumapp.org/',
-      defaultGoogleClientId: '',
-    });
+    const controller = new SettingsController(ctx);
 
     const state = await controller.init();
     expect(state.settings.ankiDeckTitle).toBe('Duovocab');
     expect(state.settings.simplifyRomanization).toBe(false);
     expect(state.settings.disableRomanization).toBe(false);
     expect(state.settings.exportOptions).toEqual([
-      { format: 'apkg', visible: true },
       { format: 'csv', visible: true },
       { format: 'xlsx', visible: true },
+      { format: 'apkg', visible: true },
       { format: 'tsv', visible: false },
     ]);
-    expect(state.redirectUrl).toBe('https://abc123.chromiumapp.org/');
+    expect('googleClientId' in state.settings).toBe(false);
+    expect('hideHomeConnections' in state.settings).toBe(false);
   });
 
-  it('persists romanization, ankiDeckTitle (defaulting empty to Duovocab), hideHomeConnections, and googleClientId without rewriting Sheet/Anki', async () => {
+  it('persists romanization and ankiDeckTitle (defaulting empty to Duovocab) without rewriting Sheet/Anki', async () => {
     const { ctx, storageRepo, sheetsRepo, ankiRepo } = createTestContext();
-    const controller = new SettingsController(ctx, {
-      getRedirectUrl: () => 'https://ext.chromiumapp.org/',
-    });
+    const controller = new SettingsController(ctx);
     await controller.init();
 
     await controller.updateSetting({
       simplifyRomanization: true,
       disableRomanization: true,
       ankiDeckTitle: '   My Korean Deck   ',
-      hideHomeConnections: true,
-      googleClientId: '  custom-client.apps.googleusercontent.com  ',
     });
 
     let stored = await storageRepo.getSettings();
     expect(stored.simplifyRomanization).toBe(true);
     expect(stored.disableRomanization).toBe(true);
     expect(stored.ankiDeckTitle).toBe('My Korean Deck');
-    expect(stored.hideHomeConnections).toBe(true);
-    expect(stored.googleClientId).toBe('custom-client.apps.googleusercontent.com');
 
     await controller.updateSetting({ ankiDeckTitle: '   ' });
     stored = await storageRepo.getSettings();
@@ -474,19 +490,19 @@ describe('SettingsController', () => {
 
     await controller.toggleExportVisibility('tsv');
     await controller.reorderExport('tsv', 'up');
-    await controller.reorderExport('apkg', 'up'); // boundary no-op
+    await controller.reorderExport('csv', 'up'); // boundary no-op
 
     const stored = await storageRepo.getSettings();
     expect(stored.exportOptions).toEqual([
-      { format: 'apkg', visible: true },
       { format: 'csv', visible: true },
-      { format: 'tsv', visible: true },
       { format: 'xlsx', visible: true },
+      { format: 'tsv', visible: true },
+      { format: 'apkg', visible: true },
     ]);
 
-    await controller.reorderExport('apkg', 'down');
+    await controller.reorderExport('csv', 'down');
     const afterDown = await storageRepo.getSettings();
-    expect(afterDown.exportOptions.map((o) => o.format)).toEqual(['csv', 'apkg', 'tsv', 'xlsx']);
+    expect(afterDown.exportOptions.map((o) => o.format)).toEqual(['xlsx', 'csv', 'tsv', 'apkg']);
   });
 
   it('disconnects Google and Anki and notifies onConnectionsChanged', async () => {
@@ -516,82 +532,38 @@ describe('SettingsController', () => {
     expect(connectionChanges.at(-1)?.ankiConnectConnected).toBe(false);
   });
 
-  it('connects Google and Anki from Settings when requested', async () => {
-    const sendBackgroundMessage = vi.fn(
-      async (): Promise<BackgroundGoogleAuthResponse> => ({
-        ok: true,
-        accessToken: 'fresh-token',
-        expiresAt: 2_000_000,
-      }),
-    ) as <T>(req: BackgroundRequest) => Promise<T>;
-
-    const { ctx, storageRepo, connectionChanges } = createTestContext({
-      sendBackgroundMessage,
-    });
-    const controller = new SettingsController(ctx, {
-      defaultGoogleClientId: 'env-client-id',
-    });
-    await controller.init();
-
-    await controller.connectGoogle();
-    expect(sendBackgroundMessage).toHaveBeenCalledWith({
-      type: 'DUOVOCAB_GOOGLE_AUTH',
-      interactive: true,
-      clientId: 'env-client-id',
-    });
-    let conn = await storageRepo.getConnectionState();
-    expect(conn.googleSheetsConnected).toBe(true);
-    expect(conn.googleAccessToken).toBe('fresh-token');
-    expect(connectionChanges.at(-1)?.googleSheetsConnected).toBe(true);
-
-    await controller.connectAnki();
-    conn = await storageRepo.getConnectionState();
-    expect(conn.ankiConnectConnected).toBe(true);
-    expect(connectionChanges.at(-1)?.ankiConnectConnected).toBe(true);
-  });
-
-  it('uses safe redirectUrl fallback when identity API is unavailable and handles connect errors', async () => {
-    const ankiRepo = createStubAnkiRepo({
-      checkConnection: vi.fn(async () => null),
-    });
-    const { ctx } = createTestContext({ ankiRepo });
-    const controller = new SettingsController(ctx, { defaultGoogleClientId: '' });
-    const state = await controller.init();
-
-    expect(state.redirectUrl.length).toBeGreaterThan(0);
-
-    const googleRes = await controller.connectGoogle();
-    expect(googleRes.errorMessage).toMatch(/Client ID/i);
-
-    const ankiRes = await controller.connectAnki();
-    expect(ankiRes.errorMessage).toMatch(/AnkiConnect/i);
-  });
-
   it('clears stale statusMessage on init(), updateSetting(), toggleExportVisibility(), and reorderExport()', async () => {
-    const { ctx } = createTestContext();
+    const backend = createMemoryStorageBackend({
+      duovocab_connections: {
+        googleSheetsConnected: false,
+        ankiConnectConnected: true,
+        ankiConnectUrl: 'http://127.0.0.1:8765',
+      },
+    });
+    const { ctx } = createTestContext({ storageBackend: backend });
     const controller = new SettingsController(ctx);
     await controller.init();
 
-    await controller.connectAnki();
-    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+    await controller.disconnectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Disconnected from AnkiConnect/i);
 
     await controller.updateSetting({ simplifyRomanization: true });
     expect(controller.getState().statusMessage).toBeUndefined();
 
-    await controller.connectAnki();
-    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+    await controller.disconnectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Disconnected from AnkiConnect/i);
 
     await controller.toggleExportVisibility('tsv');
     expect(controller.getState().statusMessage).toBeUndefined();
 
-    await controller.connectAnki();
-    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+    await controller.disconnectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Disconnected from AnkiConnect/i);
 
     await controller.reorderExport('tsv', 'up');
     expect(controller.getState().statusMessage).toBeUndefined();
 
-    await controller.connectAnki();
-    expect(controller.getState().statusMessage).toMatch(/Connected to AnkiConnect/i);
+    await controller.disconnectAnki();
+    expect(controller.getState().statusMessage).toMatch(/Disconnected from AnkiConnect/i);
 
     await controller.init();
     expect(controller.getState().statusMessage).toBeUndefined();
@@ -623,21 +595,19 @@ describe('SettingsController', () => {
 });
 
 describe('SettingsView', () => {
-  it('renders all required controls, notes, export options, and OAuth config safely without innerHTML XSS', async () => {
+  it('renders separated accordion sections with concise copy, no OAuth or hideHomeConnections UI, and prevents XSS', async () => {
     const backend = createMemoryStorageBackend({
       duovocab_settings: {
         simplifyRomanization: false,
         disableRomanization: false,
         ankiDeckTitle: '<img src=x onerror=alert(1)>',
         exportOptions: [
-          { format: 'apkg', visible: true },
           { format: 'csv', visible: true },
           { format: 'xlsx', visible: true },
+          { format: 'apkg', visible: true },
           { format: 'tsv', visible: false },
         ],
-        hideHomeConnections: false,
         includeNonDuolingoWords: true,
-        googleClientId: 'client-abc',
       },
       duovocab_connections: {
         googleSheetsConnected: true,
@@ -651,59 +621,89 @@ describe('SettingsView', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
 
-    const view = createSettingsView(ctx, {
-      getRedirectUrl: () => 'https://ext-redirect.chromiumapp.org/',
-    });
+    const view = createSettingsView(ctx);
     view.mount(container);
     await flushMicrotasks();
 
-    expect(container.querySelector('#chk-simplify-romanization')).not.toBeNull();
-    expect(container.querySelector('#chk-disable-romanization')).not.toBeNull();
-    expect(container.textContent).toContain('Takes effect on next Sanitize or Sync');
-    expect(container.textContent).toMatch(/Roman-script/i);
+    // Removed sections/controls must not exist
+    expect(container.querySelector('#input-google-client-id')).toBeNull();
+    expect(container.querySelector('#google-redirect-url')).toBeNull();
+    expect(container.querySelector('#chk-hide-home-connections')).toBeNull();
+    expect(container.querySelector('#settings-connections')).toBeNull();
+    expect(container.textContent).not.toMatch(/Google OAuth Configuration/i);
+    expect(container.textContent).not.toMatch(/Connections Display/i);
+    expect(container.textContent).not.toContain('Simplify Korean romanization');
 
-    const deckInput = container.querySelector('#input-anki-deck') as HTMLInputElement;
+    // Four separate accordion sections
+    const accordionSections = Array.from(
+      container.querySelectorAll('section.panel-section.accordion[data-accordion-id]'),
+    ) as HTMLElement[];
+    expect(accordionSections.map((s) => s.dataset.accordionId)).toEqual([
+      'settings.romanization',
+      'settings.anki',
+      'settings.export',
+      'settings.accounts',
+    ]);
+
+    const romSection = container.querySelector('section[data-accordion-id="settings.romanization"]')!;
+    const ankiSection = container.querySelector('section[data-accordion-id="settings.anki"]')!;
+    const exportSection = container.querySelector('section[data-accordion-id="settings.export"]')!;
+    const accountsSection = container.querySelector('section[data-accordion-id="settings.accounts"]')!;
+
+    // Romanization copy & controls
+    expect(romSection.querySelector('.accordion-title')?.textContent).toBe('Romanization');
+    expect(romSection.querySelector('#chk-simplify-romanization')).not.toBeNull();
+    expect(romSection.querySelector('#chk-disable-romanization')).not.toBeNull();
+    expect(romSection.textContent).toContain('Simplify romanization');
+    expect(romSection.textContent).toContain('Disable romanization');
+    expect(romSection.textContent).toContain('Applies on next Sanitize or Sync.');
+
+    // Anki section isolated from Exports
+    expect(ankiSection.querySelector('.accordion-title')?.textContent).toBe('Anki');
+    const deckInput = ankiSection.querySelector('#input-anki-deck') as HTMLInputElement;
     expect(deckInput.value).toBe('<img src=x onerror=alert(1)>');
+    expect(ankiSection.querySelector('label[for="input-anki-deck"]')?.textContent).toContain('Deck title');
+    expect(ankiSection.querySelector('#export-options-list')).toBeNull();
     expect(container.querySelectorAll('img')).toHaveLength(0);
 
-    const exportList = container.querySelector('#export-options-list') as HTMLElement;
+    // Exports section isolated from Anki, concise format labels
+    expect(exportSection.querySelector('.accordion-title')?.textContent).toBe('Exports');
+    expect(exportSection.querySelector('#input-anki-deck')).toBeNull();
+    const exportList = exportSection.querySelector('#export-options-list') as HTMLElement;
     expect(exportList).not.toBeNull();
+    const labelTexts = Array.from(exportList.querySelectorAll('li.export-option-item label span')).map(
+      (el) => el.textContent,
+    );
+    expect(labelTexts).toEqual(['CSV', 'XLSX', 'APKG', 'TSV']);
     const tsvCheckbox = exportList.querySelector(
       'input[type="checkbox"][data-format="tsv"]',
     ) as HTMLInputElement;
     expect(tsvCheckbox.checked).toBe(false);
 
-    const hideHomeChk = container.querySelector('#chk-hide-home-connections') as HTMLInputElement;
-    const settingsConnections = container.querySelector('#settings-connections') as HTMLElement;
-    expect(hideHomeChk.checked).toBe(false);
-    expect(settingsConnections.hidden).toBe(true);
-
-    const clientIdInput = container.querySelector('#input-google-client-id') as HTMLInputElement;
-    expect(clientIdInput.value).toBe('client-abc');
-    const redirectBox = container.querySelector('#google-redirect-url') as HTMLElement;
-    expect(redirectBox.textContent).toBe('https://ext-redirect.chromiumapp.org/');
-
-    const btnDisconnectGoogle = container.querySelector('#btn-disconnect-google') as HTMLButtonElement;
-    const btnDisconnectAnki = container.querySelector('#btn-disconnect-anki') as HTMLButtonElement;
+    // Accounts section
+    expect(accountsSection.querySelector('.accordion-title')?.textContent).toBe('Accounts');
+    const btnDisconnectGoogle = accountsSection.querySelector('#btn-disconnect-google') as HTMLButtonElement;
+    const btnDisconnectAnki = accountsSection.querySelector('#btn-disconnect-anki') as HTMLButtonElement;
     expect(btnDisconnectGoogle.hidden).toBe(false);
     expect(btnDisconnectAnki.hidden).toBe(false);
+    expect(btnDisconnectGoogle.textContent).toBe('Disconnect Google Sheets');
+    expect(btnDisconnectAnki.textContent).toBe('Disconnect Anki');
+    expect(btnDisconnectGoogle.classList.contains('btn-title-case')).toBe(true);
+    expect(btnDisconnectAnki.classList.contains('btn-title-case')).toBe(true);
 
     view.unmount();
     container.remove();
   });
 
-  it('renders disconnected connection buttons in #settings-connections when hideHomeConnections is checked', async () => {
+  it('shows concise empty state in Accounts and persists each accordion state independently', async () => {
     const backend = createMemoryStorageBackend({
-      duovocab_settings: {
-        hideHomeConnections: false,
-      },
       duovocab_connections: {
         googleSheetsConnected: false,
         ankiConnectConnected: false,
         ankiConnectUrl: 'http://127.0.0.1:8765',
       },
     });
-    const { ctx } = createTestContext({ storageBackend: backend });
+    const { ctx, storageRepo } = createTestContext({ storageBackend: backend });
     const container = document.createElement('div');
     document.body.appendChild(container);
 
@@ -711,18 +711,95 @@ describe('SettingsView', () => {
     view.mount(container);
     await flushMicrotasks();
 
-    const hideHomeChk = container.querySelector('#chk-hide-home-connections') as HTMLInputElement;
-    const settingsConnections = container.querySelector('#settings-connections') as HTMLElement;
-    expect(settingsConnections.hidden).toBe(true);
+    const accountsSection = container.querySelector('section[data-accordion-id="settings.accounts"]')!;
+    expect(accountsSection.textContent).toContain('No accounts connected.');
 
-    hideHomeChk.checked = true;
-    hideHomeChk.dispatchEvent(new Event('change'));
+    // Verify ARIA contract and default expanded state on all accordions
+    const ankiSection = container.querySelector('section[data-accordion-id="settings.anki"]') as HTMLElement;
+    const ankiTrigger = ankiSection.querySelector('h2.accordion-heading > button.accordion-trigger') as HTMLButtonElement;
+    const ankiPanelId = ankiTrigger.getAttribute('aria-controls')!;
+    const ankiPanel = ankiSection.querySelector(`#${ankiPanelId}`) as HTMLElement;
+    expect(ankiPanel.classList.contains('accordion-panel')).toBe(true);
+    expect(ankiTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(ankiPanel.hidden).toBe(false);
+    expect(ankiSection.classList.contains('is-collapsed')).toBe(false);
+
+    // Collapse Anki and Exports, leave Romanization and Accounts expanded
+    ankiTrigger.click();
+    const exportSection = container.querySelector('section[data-accordion-id="settings.export"]') as HTMLElement;
+    const exportTrigger = exportSection.querySelector('button.accordion-trigger') as HTMLButtonElement;
+    exportTrigger.click();
     await flushMicrotasks();
 
-    expect(settingsConnections.hidden).toBe(false);
-    expect(settingsConnections.textContent).toContain('Connect Google Sheets');
-    expect(settingsConnections.textContent).toContain('Connect AnkiConnect');
+    expect(ankiTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(ankiPanel.hidden).toBe(true);
+    expect(ankiSection.classList.contains('is-collapsed')).toBe(true);
+    expect(exportTrigger.getAttribute('aria-expanded')).toBe('false');
 
+    const stored = await storageRepo.getAccordionStates();
+    expect(stored['settings.anki']).toBe(false);
+    expect(stored['settings.export']).toBe(false);
+
+    // Remount fresh view and verify persisted states restore independently
+    view.unmount();
+    const remountedView = createSettingsView(ctx);
+    remountedView.mount(container);
+    await flushMicrotasks();
+
+    const getStateFor = (id: string): { expanded: string | null; hidden: boolean; collapsed: boolean } => {
+      const sec = container.querySelector(`section[data-accordion-id="${id}"]`) as HTMLElement;
+      const btn = sec.querySelector('button.accordion-trigger') as HTMLButtonElement;
+      const panel = sec.querySelector('.accordion-panel') as HTMLElement;
+      return {
+        expanded: btn.getAttribute('aria-expanded'),
+        hidden: panel.hidden,
+        collapsed: sec.classList.contains('is-collapsed'),
+      };
+    };
+
+    expect(getStateFor('settings.romanization')).toEqual({ expanded: 'true', hidden: false, collapsed: false });
+    expect(getStateFor('settings.anki')).toEqual({ expanded: 'false', hidden: true, collapsed: true });
+    expect(getStateFor('settings.export')).toEqual({ expanded: 'false', hidden: true, collapsed: true });
+    expect(getStateFor('settings.accounts')).toEqual({ expanded: 'true', hidden: false, collapsed: false });
+
+    remountedView.unmount();
+    container.remove();
+  });
+
+  it('reorders export formats in the Exports section and does not let stale accordion hydration overwrite an early user toggle', async () => {
+    const { ctx, storageRepo } = createTestContext();
+    let resolveAccordionRead!: (value: Record<string, boolean>) => void;
+    vi.spyOn(storageRepo, 'getAccordionStates').mockImplementation(
+      () => new Promise<Record<string, boolean>>((resolve) => {
+        resolveAccordionRead = resolve;
+      }),
+    );
+    const setAccordionSpy = vi.spyOn(storageRepo, 'setAccordionState');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const view = createSettingsView(ctx);
+    view.mount(container);
+
+    // Toggle before initial getAccordionStates resolves
+    const romSection = container.querySelector('section[data-accordion-id="settings.romanization"]') as HTMLElement;
+    const romTrigger = romSection.querySelector('button.accordion-trigger') as HTMLButtonElement;
+    romTrigger.click();
+    expect(romTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(setAccordionSpy).toHaveBeenCalledWith('settings.romanization', false);
+
+    // Resolve stale read claiming romanization was expanded
+    resolveAccordionRead({ 'settings.romanization': true, 'settings.anki': false });
+    await flushMicrotasks();
+
+    // User's manual toggle wins for Romanization, while Anki applies from storage
+    expect(romTrigger.getAttribute('aria-expanded')).toBe('false');
+    const ankiTrigger = container.querySelector(
+      'section[data-accordion-id="settings.anki"] button.accordion-trigger',
+    ) as HTMLButtonElement;
+    expect(ankiTrigger.getAttribute('aria-expanded')).toBe('false');
+
+    // Reorder TSV up in Exports
     const moveTsvUp = container.querySelector(
       'button[data-action="move-up"][data-format="tsv"]',
     ) as HTMLButtonElement;
@@ -732,7 +809,7 @@ describe('SettingsView', () => {
     const orderedFormats = Array.from(
       container.querySelectorAll('#export-options-list li.export-option-item'),
     ).map((li) => (li as HTMLElement).dataset.format);
-    expect(orderedFormats).toEqual(['apkg', 'csv', 'tsv', 'xlsx']);
+    expect(orderedFormats).toEqual(['csv', 'xlsx', 'tsv', 'apkg']);
 
     view.unmount();
     container.remove();

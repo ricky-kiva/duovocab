@@ -1,6 +1,8 @@
+import { DEFAULT_GOOGLE_CLIENT_ID } from '../models/settings';
 import type { BackgroundGoogleAuthResponse, BackgroundRequest } from '../models/sync';
 import {
   DefaultDuolingoRepository,
+  DuolingoAuthError,
   type DuolingoAuthResponse,
   type DuolingoLexemesResponse,
   type DuolingoRepository,
@@ -28,8 +30,22 @@ const GOOGLE_OAUTH_SCOPES =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets';
 const DEFAULT_TOKEN_EXPIRY_SECONDS = 3600;
 
+const DUOLINGO_DNR_RULE_ID = 1;
+const DUOLINGO_DNR_PATCH_RULE_ID = 2;
+const DUOLINGO_LEXEMES_URL_FILTER =
+  '||www.duolingo.com/2017-06-30/users/*/courses/*/*/learned-lexemes*';
+const DUOLINGO_USERS_URL_FILTER = '||www.duolingo.com/2017-06-30/users/*';
+
+interface DeclarativeNetRequestApiLike {
+  updateSessionRules(options: {
+    readonly removeRuleIds?: readonly number[];
+    readonly addRules?: readonly Record<string, unknown>[];
+  }): Promise<void> | void;
+}
+
 interface BackgroundGlobalShape {
   readonly browser?: {
+    readonly declarativeNetRequest?: DeclarativeNetRequestApiLike;
     readonly identity?: {
       getRedirectURL?: (path?: string) => string;
       launchWebAuthFlow?: (details: { url: string; interactive: boolean }) => Promise<string | undefined>;
@@ -41,6 +57,15 @@ interface BackgroundGlobalShape {
     };
   };
   readonly chrome?: {
+    readonly declarativeNetRequest?: {
+      updateSessionRules?: (
+        options: {
+          readonly removeRuleIds?: readonly number[];
+          readonly addRules?: readonly Record<string, unknown>[];
+        },
+        callback?: () => void,
+      ) => Promise<void> | void;
+    };
     readonly identity?: {
       getRedirectURL?: (path?: string) => string;
       launchWebAuthFlow?: (
@@ -65,11 +90,6 @@ interface BackgroundGlobalShape {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function resolveEnvClientId(): string {
-  const env = (import.meta as unknown as { readonly env?: { readonly VITE_GOOGLE_CLIENT_ID?: string } }).env;
-  return typeof env?.VITE_GOOGLE_CLIENT_ID === 'string' ? env.VITE_GOOGLE_CLIENT_ID.trim() : '';
 }
 
 function getDefaultIdentityApi(): IdentityApiLike | null {
@@ -225,12 +245,13 @@ async function handleGoogleAuthRequest(
   request: Extract<BackgroundRequest, { readonly type: 'DUOVOCAB_GOOGLE_AUTH' }>,
   deps: BackgroundHandlerDeps,
 ): Promise<BackgroundGoogleAuthResponse> {
-  const effectiveClientId =
-    request.clientId.trim() || deps.defaultClientId?.trim() || resolveEnvClientId();
+  const fallbackClientId =
+    deps.defaultClientId !== undefined ? deps.defaultClientId.trim() : DEFAULT_GOOGLE_CLIENT_ID;
+  const effectiveClientId = request.clientId.trim() || fallbackClientId;
   if (!effectiveClientId) {
     return {
       ok: false,
-      error: 'Google OAuth Client ID is not configured. Add your Client ID in Settings.',
+      error: 'Google OAuth Client ID is not configured.',
     };
   }
 
@@ -285,6 +306,86 @@ async function handleGoogleAuthRequest(
   }
 }
 
+export async function ensureDuolingoOriginHeaderRule(): Promise<void> {
+  const g = globalThis as unknown as BackgroundGlobalShape;
+  const rules = [
+    {
+      id: DUOLINGO_DNR_RULE_ID,
+      priority: 1,
+      action: {
+        type: 'modifyHeaders',
+        requestHeaders: [
+          {
+            header: 'Origin',
+            operation: 'set',
+            value: 'https://www.duolingo.com',
+          },
+          {
+            header: 'Referer',
+            operation: 'set',
+            value: 'https://www.duolingo.com/practice-hub/words',
+          },
+        ],
+      },
+      condition: {
+        urlFilter: DUOLINGO_LEXEMES_URL_FILTER,
+        requestMethods: ['post'],
+        resourceTypes: ['xmlhttprequest'],
+      },
+    },
+    {
+      id: DUOLINGO_DNR_PATCH_RULE_ID,
+      priority: 1,
+      action: {
+        type: 'modifyHeaders',
+        requestHeaders: [
+          {
+            header: 'Origin',
+            operation: 'set',
+            value: 'https://www.duolingo.com',
+          },
+          {
+            header: 'Referer',
+            operation: 'set',
+            value: 'https://www.duolingo.com/learn',
+          },
+        ],
+      },
+      condition: {
+        urlFilter: DUOLINGO_USERS_URL_FILTER,
+        requestMethods: ['patch'],
+        resourceTypes: ['xmlhttprequest'],
+      },
+    },
+  ];
+  const payload = {
+    removeRuleIds: [DUOLINGO_DNR_RULE_ID, DUOLINGO_DNR_PATCH_RULE_ID],
+    addRules: rules,
+  };
+
+  try {
+    if (g.browser?.declarativeNetRequest?.updateSessionRules) {
+      await g.browser.declarativeNetRequest.updateSessionRules(payload);
+      return;
+    }
+    const chromeUpdate = g.chrome?.declarativeNetRequest?.updateSessionRules;
+    if (chromeUpdate) {
+      await new Promise<void>((resolve) => {
+        try {
+          const maybePromise = chromeUpdate(payload, () => resolve());
+          if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
+            (maybePromise as Promise<void>).then(() => resolve(), () => resolve());
+          }
+        } catch {
+          resolve();
+        }
+      });
+    }
+  } catch {
+    // Non-fatal in environments without DNR support (e.g. unit tests)
+  }
+}
+
 export async function handleBackgroundRequest(
   request: BackgroundRequest,
   deps: BackgroundHandlerDeps = {},
@@ -308,6 +409,7 @@ export async function handleBackgroundRequest(
   }
 
   try {
+    await ensureDuolingoOriginHeaderRule();
     return await duolingoRepo.fetchLearnedLexemes(
       request.fromLanguage,
       request.learningLanguage,
@@ -315,7 +417,7 @@ export async function handleBackgroundRequest(
   } catch (err) {
     return {
       ok: false,
-      authenticated: false,
+      authenticated: !(err instanceof DuolingoAuthError),
       error: err instanceof Error ? err.message : String(err),
     };
   }
@@ -364,4 +466,5 @@ export function registerBackgroundMessageListener(deps: BackgroundHandlerDeps = 
   }
 }
 
+void ensureDuolingoOriginHeaderRule();
 registerBackgroundMessageListener();

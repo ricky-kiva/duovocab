@@ -308,6 +308,7 @@ export interface SyncParams {
   readonly settings: AppSettings;
   readonly connections: ConnectionState;
   readonly duolingoCheckSkipped?: boolean;
+  readonly duolingoSkipReason?: string;
 }
 
 export class SyncService {
@@ -332,6 +333,7 @@ export class SyncService {
       settings,
       connections,
       duolingoCheckSkipped = false,
+      duolingoSkipReason,
     } = params;
 
     const cache = await this.deps.storageRepo.getCourseSyncCache(courseKey);
@@ -384,9 +386,23 @@ export class SyncService {
       }
     }
 
-    const isDuoSkipped = duolingoCheckSkipped && duolingoLexemes.length === 0;
-    if (isDuoSkipped) {
-      warnings.push(LOGGED_OUT_SYNC_WARNING);
+    const isSuspiciousEmptyFetch =
+      !duolingoCheckSkipped &&
+      duolingoLexemes.length === 0 &&
+      cache.knownDuolingoKeys.length > 0;
+    const effectiveCheckSkipped = duolingoCheckSkipped || isSuspiciousEmptyFetch;
+    const isDuoSkipped = effectiveCheckSkipped && duolingoLexemes.length === 0;
+    if (duolingoCheckSkipped && duolingoLexemes.length === 0) {
+      const cleanReason = duolingoSkipReason?.trim();
+      warnings.push(
+        cleanReason
+          ? `Duolingo session is logged out or unavailable (${cleanReason}); skipped pruning Duolingo-tagged rows.`
+          : LOGGED_OUT_SYNC_WARNING,
+      );
+    } else if (isSuspiciousEmptyFetch) {
+      warnings.push(
+        `Duolingo returned 0 learned words (previously synced ${cache.knownDuolingoKeys.length}); skipped pruning Duolingo-tagged rows.`,
+      );
     }
 
     const { mergedEntries, sheetEntriesToWrite, diff, newDuolingoCount } =
@@ -396,7 +412,7 @@ export class SyncService {
         cache,
         settings,
         learningLanguage,
-        duolingoCheckSkipped,
+        duolingoCheckSkipped: effectiveCheckSkipped,
       });
 
     let sheetSynced = false;
@@ -420,6 +436,7 @@ export class SyncService {
 
     let addedCount = 0;
     let updatedCount = 0;
+    let duplicateUnchangedCount = 0;
     let ankiSynced = false;
 
     const nextHashes: Record<string, string> = { ...cache.syncedNoteHashes };
@@ -512,7 +529,7 @@ export class SyncService {
             continue;
           }
 
-          // Duplicate recovery: locate pre-existing note in Anki and update it
+          // Duplicate recovery: locate pre-existing note in Anki and skip or update idempotently
           const escapedFront = escapeAnkiQueryValue(card.front);
           let foundIds = await this.deps.ankiRepo.findNotes(
             `deck:"${escapedDeck}" Front:"${escapedFront}"`,
@@ -524,15 +541,53 @@ export class SyncService {
               baseUrl,
             );
           }
+          if (foundIds.length === 0 && card.front !== entry.word) {
+            const escapedWord = escapeAnkiQueryValue(entry.word);
+            foundIds = await this.deps.ankiRepo.findNotes(
+              `deck:"${escapedDeck}" Front:"${escapedWord}"`,
+              baseUrl,
+            );
+          }
 
           const existingId = foundIds[0];
           if (existingId !== undefined) {
-            await this.deps.ankiRepo.updateNoteFields(
-              existingId,
-              { Front: card.front, Back: card.back },
-              baseUrl,
-            );
-            await this.deps.ankiRepo.updateNoteTags(existingId, card.tags, baseUrl);
+            const infoList = await this.deps.ankiRepo.notesInfo([existingId], baseUrl);
+            const existingInfo = infoList.find((info) => info.noteId === existingId);
+
+            if (existingInfo) {
+              const fieldsMatch =
+                existingInfo.fields.Front?.value === card.front &&
+                existingInfo.fields.Back?.value === card.back;
+              const existingTags = new Set(existingInfo.tags);
+              const tagsMatch =
+                existingTags.size === card.tags.length &&
+                card.tags.every((tag) => existingTags.has(tag));
+
+              if (fieldsMatch && tagsMatch) {
+                nextNoteIds[entry.id] = existingId;
+                nextHashes[entry.id] = entry.contentHash;
+                duplicateUnchangedCount += 1;
+                continue;
+              }
+              if (!fieldsMatch) {
+                await this.deps.ankiRepo.updateNoteFields(
+                  existingId,
+                  { Front: card.front, Back: card.back },
+                  baseUrl,
+                );
+              }
+              if (!tagsMatch) {
+                await this.deps.ankiRepo.updateNoteTags(existingId, card.tags, baseUrl);
+              }
+            } else {
+              await this.deps.ankiRepo.updateNoteFields(
+                existingId,
+                { Front: card.front, Back: card.back },
+                baseUrl,
+              );
+              await this.deps.ankiRepo.updateNoteTags(existingId, card.tags, baseUrl);
+            }
+
             nextNoteIds[entry.id] = existingId;
             nextHashes[entry.id] = entry.contentHash;
             updatedCount += 1;
@@ -572,7 +627,7 @@ export class SyncService {
     return {
       addedCount,
       updatedCount,
-      unchangedCount: ankiSynced ? diff.unchangedCount : 0,
+      unchangedCount: ankiSynced ? diff.unchangedCount + duplicateUnchangedCount : 0,
       duolingoNewWordsCount: newDuolingoCount,
       sheetSynced,
       ankiSynced,

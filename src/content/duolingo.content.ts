@@ -1,9 +1,11 @@
 import {
+  doesCoursePairMatch,
   DuolingoAuthError,
   extractJwtFromCookieString,
   extractUserIdFromJwt,
-  fetchCourseLexemesDirect,
+  fetchCourseLexemesAutoSwitch,
   fetchUserAndCoursesDirect,
+  formatCourseMismatchError,
   scrapePracticeHubDom,
   type DuolingoAuthResponse,
   type DuolingoContentRequest,
@@ -50,21 +52,35 @@ export async function handleDuolingoContentMessage(
     deps.pathname ??
     (typeof window !== 'undefined' && window.location ? window.location.pathname : '');
 
-  const jwtToken = extractJwtFromCookieString(cookieHeader);
-  const userId = jwtToken ? extractUserIdFromJwt(jwtToken) : null;
+  const cookieJwtToken = extractJwtFromCookieString(cookieHeader);
+  const cookieUserId = cookieJwtToken ? extractUserIdFromJwt(cookieJwtToken) : null;
 
   if (request.type === 'DUOVOCAB_CHECK_AUTH') {
-    if (!userId) {
+    if (!cookieUserId || !cookieJwtToken) {
       return {
         authenticated: false,
         reason: 'logged_out',
         message: 'Duolingo jwt_token cookie is missing or expired.',
       };
     }
-    return fetchUserAndCoursesDirect(userId, deps.fetchFn);
+    return fetchUserAndCoursesDirect(cookieUserId, deps.fetchFn, { jwtToken: cookieJwtToken });
   }
 
-  if (!userId) {
+  const forwardedJwt =
+    typeof request.jwtToken === 'string' && request.jwtToken.trim().length > 0
+      ? request.jwtToken.trim()
+      : null;
+  const forwardedUserId =
+    typeof request.userId === 'string' && request.userId.trim().length > 0
+      ? request.userId.trim()
+      : forwardedJwt
+        ? extractUserIdFromJwt(forwardedJwt)
+        : null;
+
+  const jwtToken = cookieJwtToken ?? forwardedJwt;
+  const userId = cookieUserId ?? forwardedUserId;
+
+  if (!userId || !jwtToken) {
     return {
       authenticated: false,
       ok: false,
@@ -72,21 +88,63 @@ export async function handleDuolingoContentMessage(
     };
   }
 
+  let currentCoursePair: { readonly fromLanguage: string; readonly learningLanguage: string } | null =
+    null;
+  let didSwitch = false;
+
   try {
-    const lexemes = await fetchCourseLexemesDirect(
+    const autoResult = await fetchCourseLexemesAutoSwitch(
       userId,
       request.fromLanguage,
       request.learningLanguage,
       {
+        jwtToken,
         fetchFn: deps.fetchFn,
         sleep: deps.sleep,
         random: deps.random,
+        onContext: (ctx) => {
+          currentCoursePair = ctx.currentCoursePair;
+        },
       },
     );
+    didSwitch = autoResult.switched;
+    const { lexemes } = autoResult;
+
+    if (lexemes.length === 0 && !didSwitch) {
+      if (
+        doc &&
+        pathname.includes('/practice-hub/words') &&
+        doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
+      ) {
+        const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
+        if (scraped.length > 0) {
+          return {
+            ok: true,
+            lexemes: scraped,
+            source: 'dom',
+          };
+        }
+      }
+      if (
+        currentCoursePair !== null &&
+        !doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
+      ) {
+        return {
+          ok: false,
+          authenticated: true,
+          error: formatCourseMismatchError(
+            request.fromLanguage,
+            request.learningLanguage,
+            currentCoursePair,
+          ),
+        };
+      }
+    }
     return {
       ok: true,
       lexemes,
       source: 'api',
+      ...(autoResult.warning !== undefined ? { warning: autoResult.warning } : {}),
     };
   } catch (err) {
     if (err instanceof DuolingoAuthError) {
@@ -97,13 +155,20 @@ export async function handleDuolingoContentMessage(
       };
     }
 
-    if (doc && pathname.includes('/practice-hub/words')) {
+    if (
+      !didSwitch &&
+      doc &&
+      pathname.includes('/practice-hub/words') &&
+      doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
+    ) {
       const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
-      return {
-        ok: true,
-        lexemes: scraped,
-        source: 'dom',
-      };
+      if (scraped.length > 0) {
+        return {
+          ok: true,
+          lexemes: scraped,
+          source: 'dom',
+        };
+      }
     }
 
     return {

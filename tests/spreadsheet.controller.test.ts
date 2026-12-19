@@ -6,7 +6,11 @@ import {
   type DownloadFilePayload,
 } from '../src/controllers/spreadsheet.controller';
 import type { ControllerContext } from '../src/controllers/types';
-import type { AppSettings, ConnectionState } from '../src/models/settings';
+import {
+  DEFAULT_GOOGLE_CLIENT_ID,
+  type AppSettings,
+  type ConnectionState,
+} from '../src/models/settings';
 import type { BackgroundRequest, OperationStatus } from '../src/models/sync';
 import type { DuolingoCourse, DuolingoLexeme } from '../src/models/vocab';
 import type { AnkiRepository } from '../src/repositories/anki.repo';
@@ -521,11 +525,10 @@ describe('SpreadsheetController', () => {
     expect(text3.startsWith('Word,Translation,Tags\r\n')).toBe(true);
   });
 
-  it('refreshes expired Google token via DUOVOCAB_GOOGLE_AUTH (interactive: false) and clears token on GoogleAuthError(401)', async () => {
+  it('refreshes expired Google token via DUOVOCAB_GOOGLE_AUTH (interactive: false) using DEFAULT_GOOGLE_CLIENT_ID and clears token on GoogleAuthError(401)', async () => {
     const nowMs = 1_750_000_000_000;
     const harness = await createTestContext({
       initialRows: [{ word: '물', translation: 'water', romanization: 'mul', tags: '' }],
-      settings: { googleClientId: 'client-id-abc' },
       connections: {
         googleAccessToken: 'tok-expiring',
         googleTokenExpiresAt: nowMs + 10_000, // within 60s buffer
@@ -533,7 +536,7 @@ describe('SpreadsheetController', () => {
       sendBackgroundMessage: async (req) => {
         if (req.type === 'DUOVOCAB_GOOGLE_AUTH') {
           expect(req.interactive).toBe(false);
-          expect(req.clientId).toBe('client-id-abc');
+          expect(req.clientId).toBe(DEFAULT_GOOGLE_CLIENT_ID);
           return {
             ok: true,
             accessToken: 'tok-refreshed',
@@ -598,7 +601,7 @@ describe('SpreadsheetController', () => {
     expect(nextState.error).toBe('Network error');
   });
 
-  it('updateRow() rejects empty word or translation without writing to Google Sheets, and uses googleClientIdFallback', async () => {
+  it('updateRow() rejects empty word or translation without writing to Google Sheets, and refreshes using DEFAULT_GOOGLE_CLIENT_ID', async () => {
     const nowMs = 1_750_000_000_000;
     const harness = await createTestContext({
       initialRows: [{ word: '물', translation: 'water', romanization: 'mul', tags: 'duo' }],
@@ -608,7 +611,7 @@ describe('SpreadsheetController', () => {
       },
       sendBackgroundMessage: async (req) => {
         if (req.type === 'DUOVOCAB_GOOGLE_AUTH') {
-          expect(req.clientId).toBe('fallback-client-id');
+          expect(req.clientId).toBe(DEFAULT_GOOGLE_CLIENT_ID);
           return {
             ok: true,
             accessToken: 'fresh-tok',
@@ -620,7 +623,6 @@ describe('SpreadsheetController', () => {
     });
     const controller = new SpreadsheetController(harness.ctx, {
       now: () => nowMs,
-      googleClientIdFallback: 'fallback-client-id',
     });
     await controller.loadRows();
 
@@ -670,9 +672,36 @@ describe('SpreadsheetView DOM', () => {
     expect(sanitizeBtn.classList.contains('btn-primary')).toBe(true);
     expect(fillRomBtn).not.toBeNull();
     expect(fillRomBtn.classList.contains('btn-secondary')).toBe(true);
+    expect(sanitizeBtn.parentElement?.classList.contains('spreadsheet-actions-row')).toBe(true);
+    expect(fillRomBtn.parentElement).toBe(sanitizeBtn.parentElement);
+
     expect(importInput).not.toBeNull();
     expect(importInput.accept).toBe('.csv,.tsv,.xlsx,.xls');
+    expect(importInput.classList.contains('file-input-visually-hidden')).toBe(true);
+    const filePickerRow = importInput.closest('.file-picker-row') as HTMLElement;
+    expect(filePickerRow).not.toBeNull();
+    const filePickerBtn = importInput.nextElementSibling as HTMLLabelElement;
+    expect(filePickerBtn.tagName).toBe('LABEL');
+    expect(filePickerBtn.htmlFor).toBe('input-import-file');
+    expect(filePickerBtn.textContent).toBe('Choose File');
+    expect(filePickerBtn.classList.contains('file-picker-btn')).toBe(true);
+    expect(filePickerBtn.classList.contains('btn-secondary')).toBe(true);
+    const fileExts = filePickerRow.querySelector('.file-picker-exts') as HTMLElement;
+    expect(fileExts.textContent).toBe('.csv, .tsv, .xlsx, .xls');
+    const importSection = container.querySelector('section[data-accordion-id="spreadsheet.import"]')!;
+    expect(importSection.querySelector('p')).toBeNull();
+
     expect(downloadTemplateBtn).not.toBeNull();
+    expect(downloadTemplateBtn.textContent).toBe('Download template (.csv)');
+    expect(downloadTemplateBtn.classList.contains('inline-action-btn')).toBe(true);
+    expect(downloadTemplateBtn.classList.contains('template-download-link')).toBe(true);
+    expect(downloadTemplateBtn.classList.contains('btn-secondary')).toBe(false);
+
+    const metaRow = container.querySelector('.spreadsheet-meta-row') as HTMLElement;
+    expect(metaRow).not.toBeNull();
+    expect(metaRow.querySelector('#spreadsheet-summary')).not.toBeNull();
+    expect(metaRow.querySelector('#link-open-sheet')).not.toBeNull();
+
     expect(bulkForm).not.toBeNull();
     expect(table).not.toBeNull();
 
@@ -798,6 +827,134 @@ describe('SpreadsheetView DOM', () => {
     expect(document.activeElement).toBe(cellB);
 
     view.unmount();
+    container.remove();
+  });
+
+  it('renders every section as a collapsible accordion and persists each state independently', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' },
+      ],
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const view = createSpreadsheetView(harness.ctx) as SpreadsheetView;
+    view.mount(container);
+    await view.whenReady();
+
+    const sections = Array.from(
+      container.querySelectorAll('section.panel-section.accordion[data-accordion-id]'),
+    ) as HTMLElement[];
+    expect(sections.map((s) => s.dataset.accordionId)).toEqual([
+      'spreadsheet.actions',
+      'spreadsheet.import',
+      'spreadsheet.bulkTag',
+      'spreadsheet.entries',
+    ]);
+
+    // Status banner sits outside all accordions so feedback stays visible when collapsed
+    const banner = container.querySelector('#spreadsheet-banner') as HTMLElement;
+    expect(banner.closest('.accordion')).toBeNull();
+
+    // Verify ARIA contract and default expanded state
+    for (const sec of sections) {
+      const trigger = sec.querySelector('h2.accordion-heading > button.accordion-trigger') as HTMLButtonElement;
+      const panelId = trigger.getAttribute('aria-controls')!;
+      const panel = sec.querySelector(`#${panelId}`) as HTMLElement;
+      expect(trigger).not.toBeNull();
+      expect(trigger.querySelector('.accordion-title')?.textContent?.length).toBeGreaterThan(0);
+      expect(trigger.querySelector('.accordion-chevron')?.getAttribute('aria-hidden')).toBe('true');
+      expect(panel.classList.contains('accordion-panel')).toBe(true);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(panel.hidden).toBe(false);
+      expect(sec.classList.contains('is-collapsed')).toBe(false);
+    }
+
+    // Collapse Import and Bulk Tagging independently
+    const importTrigger = container.querySelector(
+      'section[data-accordion-id="spreadsheet.import"] button.accordion-trigger',
+    ) as HTMLButtonElement;
+    const bulkTrigger = container.querySelector(
+      'section[data-accordion-id="spreadsheet.bulkTag"] button.accordion-trigger',
+    ) as HTMLButtonElement;
+    importTrigger.click();
+    bulkTrigger.click();
+
+    await vi.waitFor(async () => {
+      const states = await harness.storageRepo.getAccordionStates();
+      expect(states['spreadsheet.import']).toBe(false);
+      expect(states['spreadsheet.bulkTag']).toBe(false);
+    });
+
+    // Remount fresh view and verify persisted states restore independently
+    view.unmount();
+    const remountedView = createSpreadsheetView(harness.ctx) as SpreadsheetView;
+    remountedView.mount(container);
+    await remountedView.whenReady();
+
+    await vi.waitFor(() => {
+      const getExpanded = (id: string): string | null =>
+        container
+          .querySelector(`section[data-accordion-id="${id}"] button.accordion-trigger`)!
+          .getAttribute('aria-expanded');
+      expect(getExpanded('spreadsheet.actions')).toBe('true');
+      expect(getExpanded('spreadsheet.import')).toBe('false');
+      expect(getExpanded('spreadsheet.bulkTag')).toBe('false');
+      expect(getExpanded('spreadsheet.entries')).toBe('true');
+    });
+
+    const importSection = container.querySelector(
+      'section[data-accordion-id="spreadsheet.import"]',
+    ) as HTMLElement;
+    expect(importSection.classList.contains('is-collapsed')).toBe(true);
+    expect((importSection.querySelector('.accordion-panel') as HTMLElement).hidden).toBe(true);
+
+    remountedView.unmount();
+    container.remove();
+  });
+
+  it('cleans up accordion listeners on unmount and does not let stale hydration overwrite an early toggle', async () => {
+    const harness = await createTestContext({
+      initialRows: [{ word: '물', translation: 'water', romanization: 'mul', tags: 'duo' }],
+    });
+    let resolveAccordionRead!: (value: Record<string, boolean>) => void;
+    vi.spyOn(harness.storageRepo, 'getAccordionStates').mockImplementation(
+      () => new Promise<Record<string, boolean>>((resolve) => {
+        resolveAccordionRead = resolve;
+      }),
+    );
+    const setAccordionSpy = vi.spyOn(harness.storageRepo, 'setAccordionState');
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const view = createSpreadsheetView(harness.ctx) as SpreadsheetView;
+    view.mount(container);
+
+    const actionsTrigger = container.querySelector(
+      'section[data-accordion-id="spreadsheet.actions"] button.accordion-trigger',
+    ) as HTMLButtonElement;
+    actionsTrigger.click();
+    expect(actionsTrigger.getAttribute('aria-expanded')).toBe('false');
+
+    resolveAccordionRead({
+      'spreadsheet.actions': true,
+      'spreadsheet.entries': false,
+    });
+    await view.whenReady();
+    await Promise.resolve();
+
+    expect(actionsTrigger.getAttribute('aria-expanded')).toBe('false');
+    const entriesTrigger = container.querySelector(
+      'section[data-accordion-id="spreadsheet.entries"] button.accordion-trigger',
+    ) as HTMLButtonElement;
+    expect(entriesTrigger.getAttribute('aria-expanded')).toBe('false');
+
+    const callsBeforeUnmount = setAccordionSpy.mock.calls.length;
+    view.unmount();
+    actionsTrigger.click();
+    expect(setAccordionSpy.mock.calls.length).toBe(callsBeforeUnmount);
     container.remove();
   });
 });

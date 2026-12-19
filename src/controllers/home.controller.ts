@@ -1,6 +1,7 @@
 import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_CONNECTION_STATE,
+  DEFAULT_GOOGLE_CLIENT_ID,
   detectPlatform,
   type AppSettings,
   type ConnectionState,
@@ -35,14 +36,6 @@ import { parseSpreadsheetRows } from '../services/spreadsheet.service';
 import { buildMergedEntriesAndDiff } from '../services/sync.service';
 import type { ControllerContext } from './types';
 
-declare global {
-  interface ImportMeta {
-    readonly env?: {
-      readonly VITE_GOOGLE_CLIENT_ID?: string;
-    };
-  }
-}
-
 export type BlobDownloader = (result: ExportResult) => void;
 
 export interface HomeState {
@@ -53,6 +46,7 @@ export interface HomeState {
   readonly activeCourse: DuolingoCourse | null;
   readonly settings: AppSettings;
   readonly connections: ConnectionState;
+  readonly accordionStates: Readonly<Record<string, boolean>>;
   readonly platform: PlatformInfo;
   readonly showAnkiGuide: boolean;
   readonly ankiStatusMessage?: string;
@@ -66,7 +60,6 @@ export interface HomeControllerOptions {
   readonly userAgent?: string;
   readonly downloader?: BlobDownloader;
   readonly now?: () => number;
-  readonly googleClientIdFallback?: string;
 }
 
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
@@ -98,14 +91,6 @@ export function downloadBlob(result: ExportResult, downloader?: BlobDownloader):
       link.parentNode.removeChild(link);
     }
     URL.revokeObjectURL(objectUrl);
-  }
-}
-
-function getBuildGoogleClientId(): string {
-  try {
-    return import.meta.env?.VITE_GOOGLE_CLIENT_ID?.trim() ?? '';
-  } catch {
-    return '';
   }
 }
 
@@ -169,7 +154,6 @@ export class HomeController {
   private readonly ctx: ControllerContext;
   private readonly downloader?: BlobDownloader;
   private readonly now: () => number;
-  private readonly googleClientIdFallback?: string;
   private readonly userAgent?: string;
   private readonly listeners = new Set<(state: HomeState) => void>();
   private state: HomeState;
@@ -178,7 +162,6 @@ export class HomeController {
     this.ctx = ctx;
     this.downloader = options.downloader;
     this.now = options.now ?? (() => Date.now());
-    this.googleClientIdFallback = options.googleClientIdFallback;
     this.userAgent = options.userAgent;
 
     const platform = detectPlatform(this.userAgent);
@@ -192,8 +175,9 @@ export class HomeController {
         exportOptions: DEFAULT_APP_SETTINGS.exportOptions.map((o) => ({ ...o })),
       },
       connections: { ...DEFAULT_CONNECTION_STATE },
+      accordionStates: {},
       platform,
-      showAnkiGuide: platform.isFirefoxMobile,
+      showAnkiGuide: false,
       warnings: [],
       loading: false,
     };
@@ -236,26 +220,26 @@ export class HomeController {
     });
   }
 
-  private resolveGoogleClientId(settings: AppSettings): string {
-    const fromSettings = settings.googleClientId?.trim();
-    if (fromSettings) {
-      return fromSettings;
-    }
-    const fromOption = this.googleClientIdFallback?.trim();
-    if (fromOption) {
-      return fromOption;
-    }
-    return getBuildGoogleClientId();
+  async setAccordionState(sectionId: string, expanded: boolean): Promise<Record<string, boolean>> {
+    this.setState({
+      accordionStates: {
+        ...this.state.accordionStates,
+        [sectionId]: expanded,
+      },
+    });
+    const persisted = await this.ctx.storageRepo.setAccordionState(sectionId, expanded);
+    this.setState({ accordionStates: persisted });
+    return persisted;
   }
 
   private buildAnkiGuideError(ankiUrl: string): string {
     if (this.state.platform.isIos) {
-      return `Could not reach AnkiConnect at ${ankiUrl}. Ensure Anki desktop is running with AnkiConnect (add-on 2055492159) or export an .apkg file below to import into AnkiMobile.`;
+      return `Could not reach AnkiConnect at ${ankiUrl}. Ensure Anki desktop is running with AnkiConnect (code 2055492159) or export as APKG for AnkiMobile.`;
     }
     if (this.state.platform.isFirefoxMobile) {
-      return `Could not reach AnkiConnect at ${ankiUrl}. Automatic import on Firefox Mobile requires AnkiConnectDroid APK running on your device, or use .apkg export for semi-automatic import.`;
+      return `Could not reach AnkiConnectDroid at ${ankiUrl}. Install AnkiConnectDroid or export as APKG.`;
     }
-    return `Could not reach AnkiConnect at ${ankiUrl}. Make sure Anki is running with the AnkiConnect add-on (code 2055492159) installed and listening at ${ankiUrl}.`;
+    return `Could not reach AnkiConnect at ${ankiUrl}. Make sure Anki is running with add-on 2055492159.`;
   }
 
   async init(): Promise<HomeState> {
@@ -265,12 +249,13 @@ export class HomeController {
       warnings: [],
       ankiStatusMessage: undefined,
     });
-    this.setLoading(true, 'Checking Duolingo session...');
+    this.setLoading(true, '');
 
     try {
-      const [settings, connections] = await Promise.all([
+      const [settings, connections, accordionStates] = await Promise.all([
         this.ctx.storageRepo.getSettings(),
         this.ctx.storageRepo.getConnectionState(),
+        this.ctx.storageRepo.getAccordionStates(),
       ]);
 
       let authResponse: DuolingoAuthResponse;
@@ -296,6 +281,7 @@ export class HomeController {
           activeCourse,
           settings,
           connections,
+          accordionStates: { ...accordionStates, ...this.state.accordionStates },
           error: undefined,
         });
         await this.ctx.onCourseChanged?.(activeCourse);
@@ -312,6 +298,7 @@ export class HomeController {
           activeCourse: null,
           settings,
           connections,
+          accordionStates: { ...accordionStates, ...this.state.accordionStates },
           error: undefined,
         });
         await this.ctx.onCourseChanged?.(null);
@@ -350,14 +337,7 @@ export class HomeController {
 
   async connectGoogle(): Promise<boolean> {
     const settings = await this.ctx.storageRepo.getSettings();
-    const clientId = this.resolveGoogleClientId(settings);
-    if (!clientId) {
-      const msg =
-        'Google OAuth Client ID is missing. Open Settings and enter your Google OAuth Client ID before connecting.';
-      this.setState({ settings });
-      this.setLoading(false, undefined, msg);
-      return false;
-    }
+    const clientId = DEFAULT_GOOGLE_CLIENT_ID;
 
     this.setLoading(true, 'Connecting Google Sheets...');
     try {
@@ -436,7 +416,6 @@ export class HomeController {
       }
 
       const guideError = this.buildAnkiGuideError(connections.ankiConnectUrl);
-      const hideHomeConnections = this.state.settings.hideHomeConnections;
       this.setState({
         connections: updatedConnections,
         showAnkiGuide: true,
@@ -446,12 +425,11 @@ export class HomeController {
       });
       this.ctx.onLoadingChange({
         loading: false,
-        error: hideHomeConnections ? guideError : '',
+        error: '',
       });
       return false;
     } catch (err) {
       const msg = formatErrorMessage(err, 'Failed to check AnkiConnect.');
-      const hideHomeConnections = this.state.settings.hideHomeConnections;
       this.setState({
         showAnkiGuide: true,
         ankiStatusMessage: msg,
@@ -460,7 +438,7 @@ export class HomeController {
       });
       this.ctx.onLoadingChange({
         loading: false,
-        error: hideHomeConnections ? msg : '',
+        error: '',
       });
       return false;
     }
@@ -472,7 +450,6 @@ export class HomeController {
 
   private async ensureFreshGoogleConnection(
     connections: ConnectionState,
-    settings: AppSettings,
   ): Promise<ConnectionState> {
     if (!connections.googleSheetsConnected) {
       return connections;
@@ -487,28 +464,25 @@ export class HomeController {
       return connections;
     }
 
-    const clientId = this.resolveGoogleClientId(settings);
-    if (clientId) {
-      try {
-        const refreshRes = await this.ctx.sendBackgroundMessage<BackgroundGoogleAuthResponse>({
-          type: 'DUOVOCAB_GOOGLE_AUTH',
-          interactive: false,
-          clientId,
-        });
+    try {
+      const refreshRes = await this.ctx.sendBackgroundMessage<BackgroundGoogleAuthResponse>({
+        type: 'DUOVOCAB_GOOGLE_AUTH',
+        interactive: false,
+        clientId: DEFAULT_GOOGLE_CLIENT_ID,
+      });
 
-        if (refreshRes.ok) {
-          const updated = await this.ctx.storageRepo.saveConnectionState({
-            googleSheetsConnected: true,
-            googleAccessToken: refreshRes.accessToken,
-            googleTokenExpiresAt: refreshRes.expiresAt,
-          });
-          this.setState({ connections: updated });
-          await this.ctx.onConnectionsChanged(updated);
-          return updated;
-        }
-      } catch {
-        // Fall through to clearing stale token
+      if (refreshRes.ok) {
+        const updated = await this.ctx.storageRepo.saveConnectionState({
+          googleSheetsConnected: true,
+          googleAccessToken: refreshRes.accessToken,
+          googleTokenExpiresAt: refreshRes.expiresAt,
+        });
+        this.setState({ connections: updated });
+        await this.ctx.onConnectionsChanged(updated);
+        return updated;
       }
+    } catch {
+      // Fall through to clearing stale token
     }
 
     const cleared = await this.ctx.storageRepo.clearGoogleTokenOnly();
@@ -523,12 +497,21 @@ export class HomeController {
   private async fetchActiveCourseLexemes(
     course: DuolingoCourse | null,
     settings: AppSettings,
-  ): Promise<{ readonly lexemes: readonly DuolingoLexeme[]; readonly duolingoCheckSkipped: boolean }> {
+  ): Promise<{
+    readonly lexemes: readonly DuolingoLexeme[];
+    readonly duolingoCheckSkipped: boolean;
+    readonly skipReason?: string;
+    readonly warning?: string;
+  }> {
     const fromLanguage = course?.fromLanguage ?? settings.selectedFromLanguage;
     const learningLanguage = course?.learningLanguage ?? settings.selectedLearningLanguage;
 
     if (!this.state.authenticated || !fromLanguage || !learningLanguage) {
-      return { lexemes: [], duolingoCheckSkipped: true };
+      return {
+        lexemes: [],
+        duolingoCheckSkipped: true,
+        ...(this.state.authMessage ? { skipReason: this.state.authMessage } : {}),
+      };
     }
 
     const response = await this.ctx.sendBackgroundMessage<DuolingoLexemesResponse>({
@@ -538,7 +521,11 @@ export class HomeController {
     });
 
     if (response.ok) {
-      return { lexemes: response.lexemes, duolingoCheckSkipped: false };
+      return {
+        lexemes: response.lexemes,
+        duolingoCheckSkipped: false,
+        ...(response.warning !== undefined ? { warning: response.warning } : {}),
+      };
     }
 
     if (!response.authenticated) {
@@ -546,7 +533,11 @@ export class HomeController {
         authenticated: false,
         authMessage: response.error,
       });
-      return { lexemes: [], duolingoCheckSkipped: true };
+      return {
+        lexemes: [],
+        duolingoCheckSkipped: true,
+        ...(response.error ? { skipReason: response.error } : {}),
+      };
     }
 
     throw new Error(response.error || 'Failed to fetch Duolingo learned vocabulary.');
@@ -578,11 +569,9 @@ export class HomeController {
         return false;
       }
 
-      connections = await this.ensureFreshGoogleConnection(connections, settings);
-      const { lexemes, duolingoCheckSkipped } = await this.fetchActiveCourseLexemes(
-        this.state.activeCourse,
-        settings,
-      );
+      connections = await this.ensureFreshGoogleConnection(connections);
+      const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
+        await this.fetchActiveCourseLexemes(this.state.activeCourse, settings);
 
       const result = await this.ctx.syncService.sync({
         courseKey,
@@ -591,6 +580,7 @@ export class HomeController {
         settings,
         connections,
         duolingoCheckSkipped,
+        ...(skipReason ? { duolingoSkipReason: skipReason } : {}),
       });
 
       const latestConnections = await this.ctx.storageRepo.getConnectionState();
@@ -617,7 +607,7 @@ export class HomeController {
         settings,
         connections: latestConnections,
         syncStatusMessage,
-        warnings: result.warnings,
+        warnings: fetchWarning ? [fetchWarning, ...result.warnings] : result.warnings,
         error: undefined,
       });
       this.setLoading(false, undefined, '');
@@ -689,7 +679,7 @@ export class HomeController {
       const courseKey = resolveCourseKey(this.state.activeCourse, settings);
       const learningLanguage = resolveLearningLanguage(this.state.activeCourse, settings);
 
-      connections = await this.ensureFreshGoogleConnection(connections, settings);
+      connections = await this.ensureFreshGoogleConnection(connections);
       const { lexemes, duolingoCheckSkipped } = await this.fetchActiveCourseLexemes(
         this.state.activeCourse,
         settings,

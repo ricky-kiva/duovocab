@@ -24,7 +24,7 @@ import {
   type SheetsRepository,
 } from '../src/repositories/sheets.repo';
 import { StorageRepository, type StorageBackend } from '../src/repositories/storage.repo';
-import { ANKI_MODEL_NAME } from '../src/services/anki-card.service';
+import { ANKI_MODEL_NAME, buildAnkiCardContent } from '../src/services/anki-card.service';
 import { formatVocabRomanization } from '../src/services/romanize.service';
 import { buildMergedEntriesAndDiff, SyncService } from '../src/services/sync.service';
 
@@ -802,6 +802,96 @@ describe('sync.service', () => {
       expect(savedCache.knownDuolingoKeys).toEqual(['여우']);
     });
 
+    it('includes duolingoSkipReason in warning when provided', async () => {
+      const storageRepo = createMemoryStorageRepo({
+        'duovocab_course_cache:en->ko': {
+          courseKey: 'en->ko',
+          knownDuolingoKeys: ['여우'],
+          syncedNoteHashes: {},
+          syncedNoteIds: {},
+        },
+      });
+      const { repo: sheetsRepo } = createMockSheetsRepo([
+        { word: '여우', translation: 'fox', romanization: 'yeou', tags: 'duo' },
+      ]);
+      const syncService = new SyncService({
+        storageRepo,
+        sheetsRepo,
+        ankiRepo: createMockAnkiRepo(),
+      });
+
+      const result = await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [],
+        duolingoCheckSkipped: true,
+        duolingoSkipReason: 'Duolingo session unauthorized (HTTP 403).',
+        settings: DEFAULT_APP_SETTINGS,
+        connections: {
+          ...baseConnections,
+          ankiConnectConnected: false,
+        },
+      });
+
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toContain('HTTP 403');
+    });
+
+    it('counts duplicate Anki note with identical fields and tags as unchanged without rewriting and caches noteId', async () => {
+      const storageRepo = createMemoryStorageRepo();
+      const ankiRepo = createMockAnkiRepo();
+      const existingEntry = {
+        id: '하얀색',
+        word: '하얀색',
+        translation: 'white',
+        romanization: 'hayansaek',
+        romanizationCustomized: false,
+        tags: ['duo'],
+        source: 'duolingo' as const,
+        contentHash: '',
+      };
+      const card = buildAnkiCardContent(existingEntry);
+      ankiRepo.addNotes = vi.fn().mockResolvedValue([null]);
+      ankiRepo.findNotes = vi.fn().mockResolvedValue([501]);
+      ankiRepo.notesInfo = vi.fn().mockResolvedValue([
+        {
+          noteId: 501,
+          modelName: ANKI_MODEL_NAME,
+          fields: {
+            Front: { value: card.front },
+            Back: { value: card.back },
+          },
+          tags: [...card.tags],
+        },
+      ]);
+
+      const syncService = new SyncService({
+        storageRepo,
+        sheetsRepo: createMockSheetsRepo([]).repo,
+        ankiRepo,
+      });
+
+      const result = await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [
+          { word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' },
+        ],
+        settings: { ...DEFAULT_APP_SETTINGS, disableRomanization: false },
+        connections: { ...baseConnections, googleSheetsConnected: false },
+      });
+
+      expect(result.addedCount).toBe(0);
+      expect(result.updatedCount).toBe(0);
+      expect(result.unchangedCount).toBe(1);
+      expect(result.warnings).toEqual([]);
+      expect(ankiRepo.updateNoteFields).not.toHaveBeenCalled();
+      expect(ankiRepo.updateNoteTags).not.toHaveBeenCalled();
+
+      const savedCache = await storageRepo.getCourseSyncCache('en->ko');
+      expect(savedCache.syncedNoteIds['하얀색']).toBe(501);
+    });
+
     it('clears stale Google token and rethrows GoogleAuthError(401)', async () => {
       const storageRepo = createMemoryStorageRepo({
         duovocab_connections: {
@@ -863,6 +953,42 @@ describe('sync.service', () => {
         ],
         'http://127.0.0.1:8765',
       );
+    });
+
+    it('preserves previously synced duo rows with warning when Duolingo unexpectedly returns 0 lexemes', async () => {
+      const storageRepo = createMemoryStorageRepo({
+        'duovocab_course_cache:en->ko': {
+          courseKey: 'en->ko',
+          knownDuolingoKeys: ['여우', '사과'],
+          syncedNoteHashes: {},
+          syncedNoteIds: {},
+        },
+      });
+      const { repo: sheetsRepo, state } = createMockSheetsRepo([
+        { word: '여우', translation: 'fox', romanization: 'yeou', tags: 'duo' },
+        { word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' },
+      ]);
+      const ankiRepo = createMockAnkiRepo();
+      const syncService = new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+
+      const result = await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [],
+        duolingoCheckSkipped: false,
+        settings: DEFAULT_APP_SETTINGS,
+        connections: {
+          ...baseConnections,
+          ankiConnectConnected: false,
+        },
+      });
+
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toContain('0 learned words');
+      expect(state.rows.map((r) => r.word)).toEqual(['여우', '사과']);
+
+      const savedCache = await storageRepo.getCourseSyncCache('en->ko');
+      expect(savedCache.knownDuolingoKeys).toEqual(['여우', '사과']);
     });
   });
 });

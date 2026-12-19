@@ -11,6 +11,7 @@ import type { ControllerContext } from '../src/controllers/types';
 import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_CONNECTION_STATE,
+  DEFAULT_GOOGLE_CLIENT_ID,
   type AppSettings,
   type ConnectionState,
 } from '../src/models/settings';
@@ -54,6 +55,14 @@ const SPANISH_COURSE: DuolingoCourse = {
   xp: 500,
 };
 
+const FRENCH_COURSE: DuolingoCourse = {
+  id: 'DUOLINGO_FR_EN',
+  title: 'French',
+  fromLanguage: 'en',
+  learningLanguage: 'fr',
+  xp: 300,
+};
+
 function createMemoryStorageRepo(initial: Record<string, unknown> = {}): StorageRepository {
   const store = new Map<string, unknown>(Object.entries(initial));
   const backend: StorageBackend = {
@@ -85,6 +94,8 @@ function createMemoryStorageRepo(initial: Record<string, unknown> = {}): Storage
 interface TestHarnessOptions {
   readonly settings?: Partial<AppSettings>;
   readonly connections?: Partial<ConnectionState>;
+  readonly accordionStates?: Readonly<Record<string, boolean>>;
+  readonly courses?: readonly DuolingoCourse[];
   readonly authResponse?: DuolingoAuthResponse;
   readonly lexemesResponse?: DuolingoLexemesResponse;
   readonly googleAuthResponse?: BackgroundGoogleAuthResponse;
@@ -93,7 +104,6 @@ interface TestHarnessOptions {
   readonly syncResult?: SyncResult;
   readonly userAgent?: string;
   readonly now?: () => number;
-  readonly googleClientIdFallback?: string;
 }
 
 async function createTestHarness(opts: TestHarnessOptions = {}) {
@@ -103,6 +113,11 @@ async function createTestHarness(opts: TestHarnessOptions = {}) {
   }
   if (opts.connections) {
     await storageRepo.saveConnectionState(opts.connections);
+  }
+  if (opts.accordionStates) {
+    for (const [id, expanded] of Object.entries(opts.accordionStates)) {
+      await storageRepo.setAccordionState(id, expanded);
+    }
   }
 
   const loadingHistory: OperationStatus[] = [];
@@ -115,7 +130,7 @@ async function createTestHarness(opts: TestHarnessOptions = {}) {
     authenticated: true,
     userId: 'user-1',
     username: 'learner',
-    courses: [KOREAN_COURSE, SPANISH_COURSE],
+    courses: opts.courses ?? [KOREAN_COURSE, SPANISH_COURSE],
   };
 
   const lexemesResponse: DuolingoLexemesResponse = opts.lexemesResponse ?? {
@@ -241,7 +256,6 @@ async function createTestHarness(opts: TestHarnessOptions = {}) {
       downloadedFiles.push(result);
     },
     now: opts.now ?? (() => 1_000_000),
-    googleClientIdFallback: opts.googleClientIdFallback ?? '',
   };
 
   return {
@@ -273,7 +287,7 @@ describe('HomeController & HomeView', () => {
     document.body.innerHTML = '';
   });
 
-  it('init() loads Language Chooser when authenticated without opening any duolingo.com tab', async () => {
+  it('init() uses icon-only loading (empty label) and loads Course combobox without opening any duolingo.com tab', async () => {
     const tabsCreateSpy = vi.fn();
     (globalThis as unknown as { chrome?: unknown }).chrome = {
       tabs: { create: tabsCreateSpy },
@@ -292,17 +306,24 @@ describe('HomeController & HomeView', () => {
 
       expect(tabsCreateSpy).not.toHaveBeenCalled();
       expect(h.backgroundRequests[0]).toEqual({ type: 'DUOVOCAB_CHECK_DUOLINGO_AUTH' });
+      expect(h.loadingHistory[0]).toMatchObject({ loading: true, label: '' });
+      expect(h.loadingHistory.some((s) => s.label === 'Checking Duolingo session...')).toBe(false);
 
       const chooser = container.querySelector('#language-chooser') as HTMLElement;
       const loggedOutBanner = container.querySelector('#logged-out-banner') as HTMLElement;
       expect(chooser.hidden).toBe(false);
+      expect(chooser.dataset.accordionId).toBe('home.course');
       expect(loggedOutBanner.hidden).toBe(true);
 
-      const chips = Array.from(chooser.querySelectorAll('.language-chip')) as HTMLButtonElement[];
-      expect(chips).toHaveLength(2);
-      expect(chips[0]?.textContent).toBe('Korean (ko)');
-      expect(chips[1]?.textContent).toBe('Spanish (es)');
-      expect(chips[1]?.classList.contains('language-chip-active')).toBe(true);
+      const input = chooser.querySelector('.combobox-input') as HTMLInputElement;
+      expect(input.getAttribute('role')).toBe('combobox');
+      expect(input.getAttribute('aria-autocomplete')).toBe('list');
+      expect(input.getAttribute('aria-expanded')).toBe('false');
+      expect(input.value).toBe('Spanish (es)');
+      const selectedFlag = chooser.querySelector('.combobox-control svg.course-flag-icon');
+      expect(selectedFlag).not.toBeNull();
+      expect(selectedFlag?.getAttribute('data-flag-code')).toBe('es');
+      expect(selectedFlag?.getAttribute('aria-hidden')).toBe('true');
       expect(h.courseChanges.at(-1)).toEqual(SPANISH_COURSE);
 
       view.unmount();
@@ -311,7 +332,7 @@ describe('HomeController & HomeView', () => {
     }
   });
 
-  it('init() shows #logged-out-banner and hides #language-chooser when unauthenticated or message rejects', async () => {
+  it('init() shows exact logged-out message with clickable "log in" link to duolingo.com when unauthenticated or message rejects', async () => {
     const h = await createTestHarness({
       authResponse: {
         authenticated: false,
@@ -330,49 +351,185 @@ describe('HomeController & HomeView', () => {
     const loggedOutBanner = container.querySelector('#logged-out-banner') as HTMLElement;
     expect(chooser.hidden).toBe(true);
     expect(loggedOutBanner.hidden).toBe(false);
-    expect(loggedOutBanner.textContent).toContain('duolingo.com');
+    expect(loggedOutBanner.textContent).toBe(
+      'Unable to connect to Duolingo. Check your internet or log in.',
+    );
+
+    const link = loggedOutBanner.querySelector('a.inline-action-link') as HTMLAnchorElement;
+    expect(link).not.toBeNull();
+    expect(link.textContent).toBe('log in');
+    expect(link.getAttribute('href')).toBe('https://www.duolingo.com/');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     expect(view.controller.getState().authenticated).toBe(false);
     expect(h.courseChanges.at(-1)).toBeNull();
 
     view.unmount();
   });
 
-  it('selectCourse() persists selected course fields to storageRepo and calls onCourseChanged', async () => {
-    const h = await createTestHarness();
+  it('Course combobox supports browsing all courses, case-insensitive filtering, empty state, keyboard nav, click-outside close, and persists selection', async () => {
+    const h = await createTestHarness({
+      courses: [KOREAN_COURSE, SPANISH_COURSE, FRENCH_COURSE],
+    });
     const container = document.createElement('div');
+    document.body.appendChild(container);
     const view = createHomeView(h.ctx, h.controllerOpts);
     view.mount(container);
     await flushMicrotasks();
 
-    const chips = Array.from(container.querySelectorAll('.language-chip')) as HTMLButtonElement[];
-    chips[1]?.click();
+    const input = container.querySelector('.combobox-input') as HTMLInputElement;
+    const toggleBtn = container.querySelector('.combobox-toggle') as HTMLButtonElement;
+    const listbox = container.querySelector('.combobox-listbox') as HTMLUListElement;
+
+    expect(listbox.getAttribute('role')).toBe('listbox');
+    expect(listbox.hidden).toBe(true);
+    expect(input.getAttribute('aria-controls')).toBe(listbox.id);
+
+    // Open via focus/click -> shows all 3 courses even though input displays active course
+    input.focus();
+    await flushMicrotasks();
+    expect(listbox.hidden).toBe(false);
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+    const allOptions = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
+    expect(allOptions).toHaveLength(3);
+    expect(allOptions.map((o) => o.textContent)).toEqual([
+      'Korean (ko)',
+      'Spanish (es)',
+      'French (fr)',
+    ]);
+    expect(allOptions.map((o) => o.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code'))).toEqual([
+      'ko',
+      'es',
+      'fr',
+    ]);
+    // Verify South Korean Taegeukgi colors & no emoji / "KR" text fallback
+    const koFlag = allOptions[0]?.querySelector('svg.course-flag-icon') as SVGSVGElement;
+    expect(koFlag.innerHTML).toContain('#cd2e3a');
+    expect(koFlag.innerHTML).toContain('#0047a0');
+    expect(koFlag.querySelectorAll('rect[fill="#111111"]').length).toBeGreaterThanOrEqual(4);
+    expect(allOptions[0]?.textContent).not.toContain('🇰🇷');
+    expect(allOptions[0]?.textContent).not.toContain('KR');
+    expect(allOptions[0]?.classList.contains('is-selected')).toBe(true);
+    expect(allOptions[0]?.getAttribute('aria-selected')).toBe('true');
+
+    // Type to filter case-insensitively by language code or title
+    input.value = 'FR';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const filtered = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.textContent).toBe('French (fr)');
+    expect(filtered[0]?.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('fr');
+
+    // Type to filter by full title cleanly without any emoji prefix
+    input.value = 'korean';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const filteredByTitle = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
+    expect(filteredByTitle).toHaveLength(1);
+    expect(filteredByTitle[0]?.textContent).toBe('Korean (ko)');
+
+    // No matches shows .combobox-empty
+    input.value = 'zzz-nope';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(listbox.querySelectorAll('.combobox-option')).toHaveLength(0);
+    expect(listbox.querySelector('.combobox-empty')).not.toBeNull();
+
+    // Filter back and select via ArrowDown + Enter
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const afterDown = Array.from(listbox.querySelectorAll('.combobox-option')) as HTMLElement[];
+    expect(afterDown[1]?.classList.contains('is-active')).toBe(true);
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    expect(
+      Array.from(listbox.querySelectorAll('.combobox-option'))[0]?.classList.contains('is-active'),
+    ).toBe(true);
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await flushMicrotasks();
 
+    expect(listbox.hidden).toBe(true);
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+    expect(input.value).toBe('Spanish (es)');
+    expect(container.querySelector('.combobox-control svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('es');
     const saved = await h.storageRepo.getSettings();
     expect(saved.selectedCourseId).toBe(SPANISH_COURSE.id);
     expect(saved.selectedFromLanguage).toBe('en');
     expect(saved.selectedLearningLanguage).toBe('es');
     expect(h.courseChanges.at(-1)).toEqual(SPANISH_COURSE);
-    expect(
-      container.querySelector('[data-course-id="DUOLINGO_ES_EN"]')?.classList.contains('language-chip-active'),
-    ).toBe(true);
+
+    // Toggle button opens list, Escape closes and restores active course label
+    toggleBtn.click();
+    expect(listbox.hidden).toBe(false);
+    input.value = 'kor';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(listbox.hidden).toBe(true);
+    expect(input.value).toBe('Spanish (es)');
+
+    // Click outside closes dropdown
+    toggleBtn.click();
+    expect(listbox.hidden).toBe(false);
+    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(listbox.hidden).toBe(true);
+
+    // Click option selects French and updates control flag SVG
+    toggleBtn.click();
+    const frenchOption = Array.from(listbox.querySelectorAll('.combobox-option')).find(
+      (o) => (o as HTMLElement).dataset.courseId === FRENCH_COURSE.id,
+    ) as HTMLElement;
+    frenchOption.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    await flushMicrotasks();
+    expect(input.value).toBe('French (fr)');
+    expect(container.querySelector('.combobox-control svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('fr');
+    expect((await h.storageRepo.getSettings()).selectedCourseId).toBe(FRENCH_COURSE.id);
 
     view.unmount();
   });
 
-  it('hides #home-connections when hideHomeConnections is true or all services are connected, and renders only disconnected buttons otherwise', async () => {
-    // 1. hideHomeConnections = true
-    const hiddenHarness = await createTestHarness({
-      settings: { hideHomeConnections: true },
-    });
+  it('always shows #home-connections when any service is disconnected, uses icon+label buttons without "CONNECT" in 2-col grid, and puts shorter Sheets notice at bottom', async () => {
+    // 1. Both disconnected
+    const hBothOff = await createTestHarness();
     const c1 = document.createElement('div');
-    const v1 = createHomeView(hiddenHarness.ctx, hiddenHarness.controllerOpts);
+    const v1 = createHomeView(hBothOff.ctx, hBothOff.controllerOpts);
     v1.mount(c1);
     await flushMicrotasks();
-    expect((c1.querySelector('#home-connections') as HTMLElement).hidden).toBe(true);
+
+    const conn1 = c1.querySelector('#home-connections') as HTMLElement;
+    expect(conn1.hidden).toBe(false);
+    expect(conn1.dataset.accordionId).toBe('home.connections');
+
+    const grid = conn1.querySelector('.connection-buttons') as HTMLElement;
+    expect(grid).not.toBeNull();
+    const googleBtn = grid.querySelector('#btn-connect-google') as HTMLButtonElement;
+    const ankiBtn = grid.querySelector('#btn-connect-anki') as HTMLButtonElement;
+    expect(googleBtn).not.toBeNull();
+    expect(ankiBtn).not.toBeNull();
+    expect(googleBtn.textContent?.trim()).toBe('Google Sheets');
+    expect(ankiBtn.textContent?.trim()).toBe('Anki');
+    expect(googleBtn.textContent?.toUpperCase()).not.toContain('CONNECT');
+    expect(ankiBtn.textContent?.toUpperCase()).not.toContain('CONNECT');
+    expect(googleBtn.querySelector('svg')).not.toBeNull();
+    expect(ankiBtn.querySelector('svg')).not.toBeNull();
+    expect(googleBtn.getAttribute('aria-label')).toBe('Connect Google Sheets');
+    expect(ankiBtn.getAttribute('aria-label')).toBe('Connect Anki');
+    expect(googleBtn.getAttribute('title')).toBe('Connect Google Sheets');
+    expect(ankiBtn.getAttribute('title')).toBe('Connect Anki');
+
+    const notice = conn1.querySelector('#spreadsheet-tags-notice') as HTMLElement;
+    expect(notice).not.toBeNull();
+    expect(notice.hidden).toBe(false);
+    expect(notice.textContent).toBe('Link Google Sheets to assign custom Anki tags');
+    // Confirm notice is after .connection-buttons (at bottom of Connections panel)
+    expect(Boolean(grid.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(
+      true,
+    );
+    // Anki guide is NOT shown on initial load
+    expect((c1.querySelector('#anki-guide') as HTMLElement).hidden).toBe(true);
     v1.unmount();
 
-    // 2. Only Google Sheets connected -> only #btn-connect-anki shown
+    // 2. Only Google Sheets connected -> only #btn-connect-anki shown, notice hidden
     const partialHarness = await createTestHarness({
       connections: {
         googleSheetsConnected: true,
@@ -388,6 +545,7 @@ describe('HomeController & HomeView', () => {
     expect(conn2.hidden).toBe(false);
     expect(conn2.querySelector('#btn-connect-google')).toBeNull();
     expect(conn2.querySelector('#btn-connect-anki')).not.toBeNull();
+    expect((conn2.querySelector('#spreadsheet-tags-notice') as HTMLElement).hidden).toBe(true);
     v2.unmount();
 
     // 3. Both connected -> #home-connections hidden completely
@@ -406,8 +564,45 @@ describe('HomeController & HomeView', () => {
     v3.unmount();
   });
 
-  it('shows Firefox Mobile AnkiConnectDroid APK + .apkg notice on Firefox Android, and hides AnkiConnectDroid completely on iOS', async () => {
-    // Firefox Mobile (Android)
+  it('Anki Setup Guide is hidden until failed click, uses independent accordion, and renders exact platform-specific steps', async () => {
+    // 1. Desktop
+    const hDesktop = await createTestHarness({
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/135.0.0.0',
+      ankiVersion: null,
+    });
+    const cDesk = document.createElement('div');
+    const vDesk = createHomeView(hDesktop.ctx, hDesktop.controllerOpts);
+    vDesk.mount(cDesk);
+    await flushMicrotasks();
+
+    const guideDesk = cDesk.querySelector('#anki-guide') as HTMLElement;
+    expect(guideDesk.hidden).toBe(true);
+    expect(guideDesk.dataset.accordionId).toBe('home.ankiGuide');
+    expect(guideDesk.querySelector('.accordion-title')?.textContent).toBe('Anki Setup Guide');
+
+    (cDesk.querySelector('#btn-connect-anki') as HTMLButtonElement).click();
+    await flushMicrotasks();
+
+    expect(guideDesk.hidden).toBe(false);
+    const deskSteps = Array.from(guideDesk.querySelectorAll('ol li')).map((li) => li.textContent);
+    expect(deskSteps).toEqual([
+      'Open Anki.',
+      'Go to Tools → Add-ons → Get Add-ons.',
+      'Enter code: 2055492159.',
+      'Restart Anki.',
+    ]);
+    expect(guideDesk.querySelector('code')?.textContent).toBe('2055492159');
+    expect(guideDesk.textContent).not.toContain('AnkiConnectDroid');
+
+    // Reconnecting successfully hides guide again
+    vi.mocked(hDesktop.ankiRepo.checkConnection).mockResolvedValueOnce(6);
+    (cDesk.querySelector('#btn-connect-anki') as HTMLButtonElement).click();
+    await flushMicrotasks();
+    expect(guideDesk.hidden).toBe(true);
+    expect(vDesk.controller.getState().showAnkiGuide).toBe(false);
+    vDesk.unmount();
+
+    // 2. Firefox Mobile (Android)
     const fxMobileHarness = await createTestHarness({
       userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0',
       ankiVersion: null,
@@ -417,21 +612,38 @@ describe('HomeController & HomeView', () => {
     vMobile.mount(cMobile);
     await flushMicrotasks();
 
-    const ankiBtn = cMobile.querySelector('#btn-connect-anki') as HTMLButtonElement;
-    ankiBtn.click();
+    // Must stay hidden on initial load even on Firefox Mobile
+    const guideMobile = cMobile.querySelector('#anki-guide') as HTMLElement;
+    expect(guideMobile.hidden).toBe(true);
+
+    (cMobile.querySelector('#btn-connect-anki') as HTMLButtonElement).click();
     await flushMicrotasks();
 
-    const guideMobile = cMobile.querySelector('#anki-guide') as HTMLElement;
-    const fxNotice = cMobile.querySelector('#firefox-mobile-notice') as HTMLElement;
     expect(guideMobile.hidden).toBe(false);
-    expect(fxNotice.hidden).toBe(false);
-    expect(fxNotice.textContent).toContain('AnkiConnectDroid');
-    expect(fxNotice.textContent).toContain('.apkg');
+    const mobileSteps = Array.from(guideMobile.querySelectorAll('ol li')).map(
+      (li) => li.textContent,
+    );
+    expect(mobileSteps).toEqual([
+      'Install AnkiConnectDroid.',
+      'Follow its setup instructions.',
+      'Alternatively, export as APKG and open the file directly in Anki.',
+    ]);
+    expect(guideMobile.textContent).not.toContain('2055492159');
+
+    // Clicking "export as APKG" triggers APKG export directly
+    const apkgBtn = guideMobile.querySelector('button.inline-action-btn') as HTMLButtonElement;
+    expect(apkgBtn).not.toBeNull();
+    expect(apkgBtn.textContent).toBe('export as APKG');
+    apkgBtn.click();
+    await vi.waitFor(() => {
+      expect(fxMobileHarness.downloadedFiles.at(-1)?.filename).toMatch(/\.apkg$/);
+    });
     vMobile.unmount();
 
-    // iOS (Firefox iOS / Safari iOS)
+    // 3. iOS: keeps AnkiConnectDroid completely hidden
     const iosHarness = await createTestHarness({
-      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 FxiOS/120.0 Mobile/15E148 Safari/605.1.15',
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 FxiOS/120.0 Mobile/15E148 Safari/605.1.15',
       ankiVersion: null,
     });
     const cIos = document.createElement('div');
@@ -443,12 +655,17 @@ describe('HomeController & HomeView', () => {
     await flushMicrotasks();
 
     expect(cIos.textContent).not.toContain('AnkiConnectDroid');
-    expect((cIos.querySelector('#firefox-mobile-notice') as HTMLElement).hidden).toBe(true);
     expect(vIos.controller.getState().error).not.toContain('AnkiConnectDroid');
+    const iosApkgBtn = cIos.querySelector('#anki-guide button.inline-action-btn') as HTMLButtonElement;
+    expect(iosApkgBtn).not.toBeNull();
+    iosApkgBtn.click();
+    await vi.waitFor(() => {
+      expect(iosHarness.downloadedFiles.at(-1)?.filename).toMatch(/\.apkg$/);
+    });
     vIos.unmount();
   });
 
-  it('hides #home-sync-section when both services are disconnected and shows it when either is connected', async () => {
+  it('hides #home-sync-section when both services are disconnected and shows it as accordion when either is connected', async () => {
     const hDisconnected = await createTestHarness({
       connections: DEFAULT_CONNECTION_STATE,
     });
@@ -466,25 +683,45 @@ describe('HomeController & HomeView', () => {
     const v2 = createHomeView(hAnkiOnly.ctx, hAnkiOnly.controllerOpts);
     v2.mount(c2);
     await flushMicrotasks();
-    expect((c2.querySelector('#home-sync-section') as HTMLElement).hidden).toBe(false);
+    const syncSection = c2.querySelector('#home-sync-section') as HTMLElement;
+    expect(syncSection.hidden).toBe(false);
+    expect(syncSection.dataset.accordionId).toBe('home.sync');
     expect(c2.querySelector('#btn-sync')).not.toBeNull();
     v2.unmount();
   });
 
-  it('filters and orders #export-buttons (tsv hidden by default) and toggles #spreadsheet-tags-notice / #toggle-include-non-duo', async () => {
-    // Disconnected Google Sheets: default export order [apkg, csv, xlsx] (tsv hidden)
+  it('renders #export-buttons in csv/xlsx/apkg default order (tsv hidden), icon+label without "EXPORT", class .export-buttons/.export-btn, and preserves toggle', async () => {
+    // Disconnected Google Sheets: default export order [csv, xlsx, apkg] (tsv hidden)
     const hDisconnected = await createTestHarness();
     const c1 = document.createElement('div');
     const v1 = createHomeView(hDisconnected.ctx, hDisconnected.controllerOpts);
     v1.mount(c1);
     await flushMicrotasks();
 
-    const btns1 = Array.from(c1.querySelectorAll('#export-buttons button')) as HTMLButtonElement[];
-    expect(btns1.map((b) => b.dataset.format)).toEqual(['apkg', 'csv', 'xlsx']);
-    expect((c1.querySelector('#spreadsheet-tags-notice') as HTMLElement).hidden).toBe(false);
-    expect((c1.querySelector('#spreadsheet-tags-notice') as HTMLElement).textContent).toBe(
-      'Connect Google Spreadsheet to add custom Anki tags.',
-    );
+    const exportSection = c1.querySelector('[data-accordion-id="home.export"]') as HTMLElement;
+    expect(exportSection).not.toBeNull();
+    expect(exportSection.hidden).toBe(false);
+
+    const exportContainer = c1.querySelector('#export-buttons') as HTMLElement;
+    expect(exportContainer.classList.contains('export-buttons')).toBe(true);
+
+    const btns1 = Array.from(exportContainer.querySelectorAll('button')) as HTMLButtonElement[];
+    expect(btns1.map((b) => b.dataset.format)).toEqual(['csv', 'xlsx', 'apkg']);
+    expect(btns1.map((b) => b.textContent?.trim())).toEqual(['CSV', 'XLSX', 'APKG (Anki)']);
+    for (const btn of btns1) {
+      expect(btn.classList.contains('export-btn')).toBe(true);
+      expect(btn.querySelector('svg')).not.toBeNull();
+      expect(btn.textContent?.toUpperCase()).not.toContain('EXPORT');
+      expect(btn.getAttribute('aria-label')).toMatch(/^Export (CSV|XLSX|APKG \(Anki\)|TSV)$/);
+      expect(btn.getAttribute('title')).toBe(btn.getAttribute('aria-label'));
+    }
+
+    const apkgBtn = btns1[2]!;
+    expect(apkgBtn.getAttribute('aria-label')).toBe('Export APKG (Anki)');
+    expect(apkgBtn.querySelector('.export-btn-sublabel')?.textContent).toBe(' (Anki)');
+    const ankiStarPath =
+      'M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z';
+    expect(apkgBtn.querySelector('svg path')?.getAttribute('d')).toBe(ankiStarPath);
     expect((c1.querySelector('#toggle-include-non-duo') as HTMLInputElement).hidden).toBe(true);
     v1.unmount();
 
@@ -512,7 +749,7 @@ describe('HomeController & HomeView', () => {
 
     const btns2 = Array.from(c2.querySelectorAll('#export-buttons button')) as HTMLButtonElement[];
     expect(btns2.map((b) => b.dataset.format)).toEqual(['tsv', 'xlsx', 'apkg']);
-    expect((c2.querySelector('#spreadsheet-tags-notice') as HTMLElement).hidden).toBe(true);
+    expect(btns2.map((b) => b.textContent?.trim())).toEqual(['TSV', 'XLSX', 'APKG (Anki)']);
 
     const toggle = c2.querySelector('#toggle-include-non-duo') as HTMLInputElement;
     expect(toggle.hidden).toBe(false);
@@ -526,25 +763,62 @@ describe('HomeController & HomeView', () => {
     v2.unmount();
   });
 
-  it('connectGoogle() requires Google Client ID, performs OAuth + sheet setup, and updates connections & loading state', async () => {
-    // Missing client ID
-    const hMissing = await createTestHarness({
-      settings: { googleClientId: '' },
-      googleClientIdFallback: '',
+  it('persists accordion states independently across remounts and defaults to expanded', async () => {
+    const h = await createTestHarness({
+      connections: { ankiConnectConnected: true },
     });
-    const ctrlMissing = new HomeController(hMissing.ctx, hMissing.controllerOpts);
-    await ctrlMissing.init();
-    const okMissing = await ctrlMissing.connectGoogle();
-    expect(okMissing).toBe(false);
-    expect(ctrlMissing.getState().error).toContain('Settings');
-    expect(hMissing.sendBackgroundMock).not.toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'DUOVOCAB_GOOGLE_AUTH' }),
-    );
+    const c1 = document.createElement('div');
+    const v1 = createHomeView(h.ctx, h.controllerOpts);
+    v1.mount(c1);
+    await flushMicrotasks();
 
-    // Valid client ID
-    const hValid = await createTestHarness({
-      settings: { googleClientId: 'client-id-abc.apps.googleusercontent.com' },
-    });
+    const courseSection = c1.querySelector('[data-accordion-id="home.course"]') as HTMLElement;
+    const courseTrigger = courseSection.querySelector('.accordion-trigger') as HTMLButtonElement;
+    const panelInC1 = c1.querySelector(`#${courseTrigger.getAttribute('aria-controls')}`) as HTMLElement;
+
+    const exportSection = c1.querySelector('[data-accordion-id="home.export"]') as HTMLElement;
+    const exportTrigger = exportSection.querySelector('.accordion-trigger') as HTMLButtonElement;
+    const exportPanel = c1.querySelector(`#${exportTrigger.getAttribute('aria-controls')}`) as HTMLElement;
+
+    expect(courseTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(panelInC1.hidden).toBe(false);
+    expect(courseSection.classList.contains('is-collapsed')).toBe(false);
+    expect(exportTrigger.getAttribute('aria-expanded')).toBe('true');
+
+    // Collapse ONLY home.course
+    courseTrigger.click();
+    await flushMicrotasks();
+
+    expect(courseTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(panelInC1.hidden).toBe(true);
+    expect(courseSection.classList.contains('is-collapsed')).toBe(true);
+    expect(exportTrigger.getAttribute('aria-expanded')).toBe('true');
+    expect(exportPanel.hidden).toBe(false);
+
+    const savedStates = await h.storageRepo.getAccordionStates();
+    expect(savedStates['home.course']).toBe(false);
+    expect(savedStates['home.export']).toBeUndefined();
+    v1.unmount();
+
+    // Remount -> home.course stays collapsed, others remain expanded
+    const c2 = document.createElement('div');
+    const v2 = createHomeView(h.ctx, h.controllerOpts);
+    v2.mount(c2);
+    await flushMicrotasks();
+
+    const course2 = c2.querySelector('[data-accordion-id="home.course"]') as HTMLElement;
+    const courseTrigger2 = course2.querySelector('.accordion-trigger') as HTMLButtonElement;
+    const coursePanel2 = c2.querySelector(`#${courseTrigger2.getAttribute('aria-controls')}`) as HTMLElement;
+    const exportTrigger2 = c2.querySelector('[data-accordion-id="home.export"] .accordion-trigger') as HTMLButtonElement;
+    expect(courseTrigger2.getAttribute('aria-expanded')).toBe('false');
+    expect(coursePanel2.hidden).toBe(true);
+    expect(course2.classList.contains('is-collapsed')).toBe(true);
+    expect(exportTrigger2.getAttribute('aria-expanded')).toBe('true');
+    v2.unmount();
+  });
+
+  it('connectGoogle() uses DEFAULT_GOOGLE_CLIENT_ID directly, performs OAuth + sheet setup, and updates connections & loading state', async () => {
+    const hValid = await createTestHarness();
     const ctrlValid = new HomeController(hValid.ctx, hValid.controllerOpts);
     await ctrlValid.init();
     const okValid = await ctrlValid.connectGoogle();
@@ -553,7 +827,7 @@ describe('HomeController & HomeView', () => {
     expect(hValid.sendBackgroundMock).toHaveBeenCalledWith({
       type: 'DUOVOCAB_GOOGLE_AUTH',
       interactive: true,
-      clientId: 'client-id-abc.apps.googleusercontent.com',
+      clientId: DEFAULT_GOOGLE_CLIENT_ID,
     });
     expect(hValid.sheetsRepo.ensureDuovocabSpreadsheet).toHaveBeenCalledWith(
       'google-token-123',
@@ -568,31 +842,35 @@ describe('HomeController & HomeView', () => {
     expect(hValid.loadingHistory.at(-1)?.loading).toBe(false);
   });
 
-  it('checkAnki() persists connection on success and surfaces guide error when unreachable', async () => {
+  it('checkAnki() persists connection on success and surfaces guide error when unreachable without duplicating into onLoadingChange', async () => {
     const hOk = await createTestHarness({ ankiVersion: 6 });
     const ctrlOk = new HomeController(hOk.ctx, hOk.controllerOpts);
     await ctrlOk.init();
     expect(await ctrlOk.checkAnki()).toBe(true);
     expect((await hOk.storageRepo.getConnectionState()).ankiConnectConnected).toBe(true);
+    expect(ctrlOk.getState().showAnkiGuide).toBe(false);
     expect(hOk.connectionChanges.at(-1)?.ankiConnectConnected).toBe(true);
 
     const hFail = await createTestHarness({ ankiVersion: null });
     const ctrlFail = new HomeController(hFail.ctx, hFail.controllerOpts);
     await ctrlFail.init();
+    expect(ctrlFail.getState().showAnkiGuide).toBe(false);
     expect(await ctrlFail.checkAnki()).toBe(false);
     expect(ctrlFail.getState().showAnkiGuide).toBe(true);
+    expect(ctrlFail.getState().ankiStatusMessage).toContain('2055492159');
     expect(ctrlFail.getState().error).toContain('2055492159');
-    expect(hFail.loadingHistory.at(-1)?.loading).toBe(false);
+    expect(hFail.loadingHistory.at(-1)).toEqual({
+      loading: false,
+      error: '',
+    });
   });
 
-  it('sync() refreshes expired Google token silently and clears token on GoogleAuthError(401)', async () => {
-    // 1. Expired token -> silent refresh succeeds before syncService.sync
+  it('sync() refreshes expired Google token silently using DEFAULT_GOOGLE_CLIENT_ID and clears token on GoogleAuthError(401)', async () => {
     const hExpired = await createTestHarness({
-      settings: { googleClientId: 'cid-1' },
       connections: {
         googleSheetsConnected: true,
         googleAccessToken: 'old-token',
-        googleTokenExpiresAt: 1_030_000, // within 60s buffer of now=1_000_000
+        googleTokenExpiresAt: 1_030_000,
       },
       googleAuthResponse: {
         ok: true,
@@ -610,7 +888,7 @@ describe('HomeController & HomeView', () => {
     expect(hExpired.sendBackgroundMock).toHaveBeenCalledWith({
       type: 'DUOVOCAB_GOOGLE_AUTH',
       interactive: false,
-      clientId: 'cid-1',
+      clientId: DEFAULT_GOOGLE_CLIENT_ID,
     });
     expect(hExpired.syncService.sync).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -622,7 +900,6 @@ describe('HomeController & HomeView', () => {
       }),
     );
 
-    // 2. GoogleAuthError(401) from syncService -> clears stale token and prompts reconnect
     const h401 = await createTestHarness({
       connections: {
         googleSheetsConnected: true,
@@ -656,7 +933,6 @@ describe('HomeController & HomeView', () => {
       },
     ];
 
-    // 1. Disconnected Sheets -> Duolingo-only CSV & APKG
     const hDuoOnly = await createTestHarness({
       lexemesResponse: { ok: true, source: 'api', lexemes },
       settings: {
@@ -680,7 +956,6 @@ describe('HomeController & HomeView', () => {
     const zip = await JSZip.loadAsync(apkgRes!.data);
     expect(zip.file('collection.anki2')).not.toBeNull();
 
-    // 2. Connected Sheets -> merged with custom tags, custom romanization, and includeNonDuolingoWords
     const sheetRows: SheetRowData[] = [
       {
         word: '사랑',
@@ -723,7 +998,6 @@ describe('HomeController & HomeView', () => {
       ['책', 'book', 'chaek-custom', 'manual-tag'],
     ]);
 
-    // Toggle includeNonDuolingoWords = false -> manual word '책' excluded from TSV export
     await ctrlSheets.toggleIncludeNonDuolingo(false);
     const tsvWithoutManual = await ctrlSheets.exportFormat('tsv');
     const tsvText = new TextDecoder().decode(tsvWithoutManual!.data);
@@ -731,7 +1005,7 @@ describe('HomeController & HomeView', () => {
     expect(tsvText).not.toContain('책');
   });
 
-  it('downloadBlob() supports default anchor download when URL.createObjectURL is present and escapes XSS course titles', async () => {
+  it('downloadBlob() supports default anchor download and combobox escapes XSS course titles', async () => {
     const createObjectURL = vi.fn(() => 'blob:duovocab-test');
     const revokeObjectURL = vi.fn();
     const originalCreateObjectURL = URL.createObjectURL;
@@ -755,7 +1029,6 @@ describe('HomeController & HomeView', () => {
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
 
-    // XSS safety in Language Chooser
     const hXss = await createTestHarness({
       authResponse: {
         authenticated: true,
@@ -771,12 +1044,15 @@ describe('HomeController & HomeView', () => {
       },
     });
     const container = document.createElement('div');
+    document.body.appendChild(container);
     const view = createHomeView(hXss.ctx, hXss.controllerOpts);
     view.mount(container);
     await flushMicrotasks();
 
+    const input = container.querySelector('.combobox-input') as HTMLInputElement;
+    input.focus();
     expect(container.querySelector('img')).toBeNull();
-    expect(container.querySelector('.language-chip')?.textContent).toBe(
+    expect(container.querySelector('.combobox-option')?.textContent).toBe(
       '<img src=x onerror=alert(1)> (ko)',
     );
     view.unmount();
@@ -789,7 +1065,6 @@ describe('HomeController & HomeView', () => {
     });
 
     const h = await createTestHarness({
-      settings: { hideHomeConnections: true },
       syncResult: {
         addedCount: 1,
         updatedCount: 0,
@@ -810,7 +1085,6 @@ describe('HomeController & HomeView', () => {
     const view = createHomeView(h.ctx, h.controllerOpts);
     view.mount(container);
 
-    // Before init() resolves, initialized is false and default sections must stay hidden (no flash)
     expect(view.controller.getState().initialized).toBe(false);
     expect((container.querySelector('#home-connections') as HTMLElement).hidden).toBe(true);
     expect((container.querySelector('#export-buttons') as HTMLElement).closest('section')?.hidden).toBe(
@@ -825,9 +1099,8 @@ describe('HomeController & HomeView', () => {
     await flushMicrotasks();
 
     expect(view.controller.getState().initialized).toBe(true);
-    expect((container.querySelector('#home-connections') as HTMLElement).hidden).toBe(true);
+    expect((container.querySelector('#home-connections') as HTMLElement).hidden).toBe(false);
 
-    // Populate syncStatusMessage, warnings, and ankiStatusMessage, then revisit via init()
     await view.controller.sync();
     expect(view.controller.getState().syncStatusMessage).toContain('Anki: 1 added');
     expect(view.controller.getState().warnings).toEqual(['Sample sync warning']);
@@ -842,33 +1115,6 @@ describe('HomeController & HomeView', () => {
     expect(view.controller.getState().ankiStatusMessage).toBeUndefined();
 
     view.unmount();
-  });
-
-  it('checkAnki() avoids duplicating full setup guide into onLoadingChange when #anki-guide renders ankiStatusMessage', async () => {
-    const hVisible = await createTestHarness({
-      ankiVersion: null,
-      settings: { hideHomeConnections: false },
-    });
-    const ctrlVisible = new HomeController(hVisible.ctx, hVisible.controllerOpts);
-    await ctrlVisible.init();
-    await ctrlVisible.checkAnki();
-
-    expect(ctrlVisible.getState().ankiStatusMessage).toContain('2055492159');
-    expect(hVisible.loadingHistory.at(-1)).toEqual({
-      loading: false,
-      error: '',
-    });
-
-    const hHidden = await createTestHarness({
-      ankiVersion: null,
-      settings: { hideHomeConnections: true },
-    });
-    const ctrlHidden = new HomeController(hHidden.ctx, hHidden.controllerOpts);
-    await ctrlHidden.init();
-    await ctrlHidden.checkAnki();
-
-    expect(hHidden.loadingHistory.at(-1)?.loading).toBe(false);
-    expect(hHidden.loadingHistory.at(-1)?.error).toContain('2055492159');
   });
 
   it('exportFormat() persists ensureDuovocabSpreadsheet metadata when googleSpreadsheetId was missing', async () => {
@@ -895,5 +1141,102 @@ describe('HomeController & HomeView', () => {
     expect(savedConn.googleSpreadsheetUrl).toBe('https://docs.google.com/spreadsheets/d/sheet-id-1');
     expect(savedConn.googleSheetTabs).toEqual({ 'en->ko': 77 });
     expect(h.connectionChanges.at(-1)?.googleSpreadsheetId).toBe('sheet-id-1');
+  });
+
+  it('closes course combobox on focusout outside combobox but stays open when moving focus inside', async () => {
+    const h = await createTestHarness();
+    const container = document.createElement('div');
+    const outsideBtn = document.createElement('button');
+    outsideBtn.type = 'button';
+    document.body.append(container, outsideBtn);
+
+    const view = createHomeView(h.ctx, h.controllerOpts);
+    view.mount(container);
+    await flushMicrotasks();
+
+    const combobox = container.querySelector('.combobox') as HTMLElement;
+    const input = container.querySelector('#course-combobox-input') as HTMLInputElement;
+    const toggle = container.querySelector('.combobox-toggle') as HTMLButtonElement;
+    const listbox = container.querySelector('#course-combobox-listbox') as HTMLElement;
+
+    input.focus();
+    expect(listbox.hidden).toBe(false);
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+
+    // Moving focus to the toggle inside .combobox keeps dropdown open
+    combobox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: toggle }));
+    expect(listbox.hidden).toBe(false);
+
+    // Tabbing outside .combobox closes dropdown
+    combobox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }));
+    expect(listbox.hidden).toBe(true);
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+
+    // Listener is cleaned up on unmount
+    outsideBtn.focus();
+    input.focus();
+    expect(listbox.hidden).toBe(false);
+    view.unmount();
+    container.remove();
+    outsideBtn.remove();
+  });
+
+  it('init() preserves accordion states toggled while Duolingo auth check is still pending', async () => {
+    let resolveAuth!: (value: DuolingoAuthResponse) => void;
+    const authPromise = new Promise<DuolingoAuthResponse>((resolve) => {
+      resolveAuth = resolve;
+    });
+
+    const h = await createTestHarness({
+      accordionStates: { 'home.export': true },
+    });
+    h.sendBackgroundMock.mockImplementationOnce(async () => authPromise);
+
+    const ctrl = new HomeController(h.ctx, h.controllerOpts);
+    const initPromise = ctrl.init();
+    await flushMicrotasks();
+
+    await ctrl.setAccordionState('home.export', false);
+    expect(ctrl.getState().accordionStates['home.export']).toBe(false);
+
+    resolveAuth({
+      authenticated: true,
+      userId: 'user-1',
+      courses: [KOREAN_COURSE],
+    });
+    await initPromise;
+
+    expect(ctrl.getState().accordionStates['home.export']).toBe(false);
+  });
+  it('renders fallback globe SVG for unknown course language codes and maps subtags to SVG flags', async () => {
+    const h = await createTestHarness({
+      courses: [
+        { id: 'UNKNOWN_1', title: 'Klingon', fromLanguage: 'en', learningLanguage: 'tlh' },
+        { id: 'ZH_TW', title: 'Chinese (Traditional)', fromLanguage: 'en', learningLanguage: 'zh-TW' },
+      ],
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const view = createHomeView(h.ctx, h.controllerOpts);
+    view.mount(container);
+    await flushMicrotasks();
+
+    const input = container.querySelector('.combobox-input') as HTMLInputElement;
+    expect(input.value).toBe('Klingon (tlh)');
+    expect(
+      container.querySelector('.combobox-control svg.course-flag-icon')?.getAttribute('data-flag-code'),
+    ).toBe('globe');
+
+    input.focus();
+    const options = Array.from(container.querySelectorAll('.combobox-option'));
+    expect(options.map((o) => o.textContent)).toEqual([
+      'Klingon (tlh)',
+      'Chinese (Traditional) (zh-TW)',
+    ]);
+    expect(
+      options.map((o) => o.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')),
+    ).toEqual(['globe', 'zh']);
+    view.unmount();
+    container.remove();
   });
 });

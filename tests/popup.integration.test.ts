@@ -32,6 +32,13 @@ const SPANISH_COURSE: DuolingoCourse = {
   xp: 600,
 };
 
+const CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const FIREFOX_DESKTOP_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0';
+const FIREFOX_MOBILE_UA =
+  'Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0';
+
 function loadPopupHtmlIntoDocument(doc: Document): void {
   const htmlPath = resolve(__dirname, '../src/ui/popup.html');
   const rawHtml = readFileSync(htmlPath, 'utf8');
@@ -41,6 +48,13 @@ function loadPopupHtmlIntoDocument(doc: Document): void {
   }
   const sanitizedBody = bodyMatch[1].replace(/<script[\s\S]*?<\/script>/gi, '');
   doc.body.innerHTML = sanitizedBody;
+}
+
+function setUserAgent(userAgent: string): void {
+  Object.defineProperty(navigator, 'userAgent', {
+    value: userAgent,
+    configurable: true,
+  });
 }
 
 function createMemoryStorageRepo(initialData: Record<string, unknown> = {}): StorageRepository {
@@ -75,6 +89,7 @@ function createHarness(options: {
   readonly authResponse?: DuolingoAuthResponse;
   readonly rowsByTab?: Readonly<Record<string, readonly SheetRowData[]>>;
   readonly initialConnections?: Partial<ConnectionState>;
+  readonly ankiCheckError?: Error;
 } = {}) {
   const storageRepo = createMemoryStorageRepo();
   const authResponse: DuolingoAuthResponse = options.authResponse ?? {
@@ -121,7 +136,12 @@ function createHarness(options: {
   };
 
   const ankiRepo: AnkiRepository = {
-    checkConnection: vi.fn(async () => 6),
+    checkConnection: vi.fn(async () => {
+      if (options.ankiCheckError) {
+        throw options.ankiCheckError;
+      }
+      return 6;
+    }),
     getDeckNames: vi.fn(async () => ['Default', 'Duovocab']),
     ensureDeck: vi.fn(async () => 1),
     getModelNames: vi.fn(async () => ['Basic (and reversed card)']),
@@ -173,16 +193,128 @@ function createHarness(options: {
   };
 }
 
+function selectCourseFromCombobox(doc: Document, query: string, optionTextMatch: string): void {
+  const input = doc.querySelector('[role="combobox"]') as HTMLInputElement | null;
+  expect(input).not.toBeNull();
+  input!.focus();
+  input!.value = query;
+  input!.dispatchEvent(new Event('input', { bubbles: true }));
+
+  const options = Array.from(doc.querySelectorAll('[role="option"]')) as HTMLElement[];
+  const target = options.find((el) => el.textContent?.includes(optionTextMatch));
+  expect(target).toBeDefined();
+  target!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+}
+
 describe('Popup shell integration with real Home, Spreadsheet, and Settings views', () => {
+  const originalUserAgent = navigator.userAgent;
   let activeShell: PopupShellHandle | null = null;
 
   afterEach(() => {
     activeShell?.destroy();
     activeShell = null;
     document.body.replaceChildren();
+    document.documentElement.className = '';
+    setUserAgent(originalUserAgent);
+    vi.restoreAllMocks();
   });
 
-  it('mounts real Home view on init with #language-chooser and hides #tab-spreadsheet when disconnected', async () => {
+  it('uses an icon-only #global-loading default and updates aria-label based on label presence', async () => {
+    loadPopupHtmlIntoDocument(document);
+    const globalLoading = document.getElementById('global-loading') as HTMLElement;
+    const globalLoadingLabel = document.getElementById('global-loading-label') as HTMLElement;
+
+    expect(globalLoading.getAttribute('aria-label')).toBe('Loading');
+    expect(globalLoadingLabel.textContent).toBe('');
+    expect(globalLoadingLabel.hidden).toBe(true);
+    expect(globalLoading.classList.contains('is-icon-only')).toBe(true);
+
+    const harness = createHarness();
+    activeShell = await initPopupShell(document, {
+      storageRepo: harness.storageRepo,
+      duolingoRepo: harness.duolingoRepo,
+      sheetsRepo: harness.sheetsRepo,
+      ankiRepo: harness.ankiRepo,
+      syncService: harness.syncService,
+      sendBackgroundMessage: harness.sendBackgroundMessage,
+    });
+
+    activeShell.context.onLoadingChange({ loading: true, label: '' });
+    expect(globalLoading.hidden).toBe(false);
+    expect(globalLoading.getAttribute('aria-label')).toBe('Loading');
+    expect(globalLoading.classList.contains('is-icon-only')).toBe(true);
+    expect(globalLoadingLabel.hidden).toBe(true);
+    expect(globalLoadingLabel.textContent).toBe('');
+
+    activeShell.context.onLoadingChange({ loading: true, label: '   ' });
+    expect(globalLoading.hidden).toBe(false);
+    expect(globalLoading.getAttribute('aria-label')).toBe('Loading');
+    expect(globalLoading.classList.contains('is-icon-only')).toBe(true);
+    expect(globalLoadingLabel.hidden).toBe(true);
+
+    activeShell.context.onLoadingChange({ loading: true, label: 'Syncing vocabulary...' });
+    expect(globalLoading.hidden).toBe(false);
+    expect(globalLoading.getAttribute('aria-label')).toBe('Syncing vocabulary...');
+    expect(globalLoading.classList.contains('is-icon-only')).toBe(false);
+    expect(globalLoadingLabel.hidden).toBe(false);
+    expect(globalLoadingLabel.textContent).toBe('Syncing vocabulary...');
+
+    activeShell.context.onLoadingChange({ loading: false, error: '' });
+    expect(globalLoading.hidden).toBe(true);
+  });
+
+  it('applies independent platform classes for Chrome, Firefox Desktop, and Firefox Mobile', async () => {
+    const cases: ReadonlyArray<{
+      readonly ua: string;
+      readonly expected: readonly string[];
+      readonly forbidden: readonly string[];
+    }> = [
+      {
+        ua: CHROME_UA,
+        expected: ['platform-chrome'],
+        forbidden: ['platform-firefox', 'platform-firefox-mobile'],
+      },
+      {
+        ua: FIREFOX_DESKTOP_UA,
+        expected: ['platform-firefox'],
+        forbidden: ['platform-chrome', 'platform-firefox-mobile'],
+      },
+      {
+        ua: FIREFOX_MOBILE_UA,
+        expected: ['platform-firefox', 'platform-firefox-mobile'],
+        forbidden: ['platform-chrome'],
+      },
+    ];
+
+    for (const entry of cases) {
+      loadPopupHtmlIntoDocument(document);
+      setUserAgent(entry.ua);
+      const harness = createHarness();
+      activeShell = await initPopupShell(document, {
+        storageRepo: harness.storageRepo,
+        duolingoRepo: harness.duolingoRepo,
+        sheetsRepo: harness.sheetsRepo,
+        ankiRepo: harness.ankiRepo,
+        syncService: harness.syncService,
+        sendBackgroundMessage: harness.sendBackgroundMessage,
+      });
+
+      const appEl = document.getElementById('app') as HTMLElement;
+      for (const cls of entry.expected) {
+        expect(document.documentElement.classList.contains(cls)).toBe(true);
+        expect(appEl.classList.contains(cls)).toBe(true);
+      }
+      for (const cls of entry.forbidden) {
+        expect(document.documentElement.classList.contains(cls)).toBe(false);
+        expect(appEl.classList.contains(cls)).toBe(false);
+      }
+
+      activeShell.destroy();
+      activeShell = null;
+    }
+  });
+
+  it('mounts Home with Sheets tab text, flagged searchable combobox, 2-col connections, shorter Sheets notice, and 2-col export buttons with APKG (Anki) star', async () => {
     loadPopupHtmlIntoDocument(document);
     const harness = createHarness();
 
@@ -196,9 +328,9 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     });
 
     expect(activeShell.getActiveTab()).toBe('home');
-
     const tabSpreadsheet = document.getElementById('tab-spreadsheet') as HTMLButtonElement;
     expect(tabSpreadsheet.hidden).toBe(true);
+    expect(tabSpreadsheet.textContent?.trim()).toBe('Sheets');
 
     await vi.waitFor(() => {
       const chooser = document.getElementById('language-chooser');
@@ -206,13 +338,102 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(chooser?.hidden).toBe(false);
     });
 
-    const loggedOutBanner = document.getElementById('logged-out-banner');
-    expect(loggedOutBanner?.hidden).toBe(true);
-    expect(document.getElementById('btn-connect-google')).not.toBeNull();
-    expect(document.getElementById('btn-connect-anki')).not.toBeNull();
+    // Searchable combobox displays inline SVG flags in options and beside clean selected input
+    const comboInput = document.querySelector('[role="combobox"]') as HTMLInputElement | null;
+    expect(comboInput).not.toBeNull();
+    comboInput!.focus();
+    const initialOptions = Array.from(document.querySelectorAll('[role="option"]'));
+    const koOption = initialOptions.find((el) => el.textContent?.includes('Korean'));
+    const esOption = initialOptions.find((el) => el.textContent?.includes('Spanish'));
+    expect(koOption?.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('ko');
+    expect(koOption?.textContent).not.toContain('🇰🇷');
+    expect(esOption?.querySelector('svg.course-flag-icon')?.getAttribute('data-flag-code')).toBe('es');
+    expect(esOption?.textContent).not.toContain('🇪🇸');
+
+    selectCourseFromCombobox(document, 'span', 'Spanish');
+    await vi.waitFor(() => {
+      expect(activeShell?.context.getActiveCourse?.()?.id).toBe('DUOLINGO_ES_EN');
+    });
+    expect(
+      document.querySelector('.combobox-selected-flag svg.course-flag-icon')?.getAttribute('data-flag-code'),
+    ).toBe('es');
+    expect(comboInput?.value).not.toContain('🇪🇸');
+    expect(comboInput?.value).toContain('Spanish');
+
+    // Logged-out banner hidden
+    expect(document.getElementById('logged-out-banner')?.hidden).toBe(true);
+
+    // 2-col connections grid without "CONNECT" text and with shorter bottom notice
+    const connGrid = document.querySelector('.connection-buttons');
+    expect(connGrid).not.toBeNull();
+    const googleBtn = document.getElementById('btn-connect-google') as HTMLButtonElement;
+    const ankiBtn = document.getElementById('btn-connect-anki') as HTMLButtonElement;
+    expect(googleBtn).not.toBeNull();
+    expect(ankiBtn).not.toBeNull();
+    expect(googleBtn.textContent?.toUpperCase()).not.toContain('CONNECT');
+    expect(ankiBtn.textContent?.toUpperCase()).not.toContain('CONNECT');
+    expect(document.getElementById('home-connections')?.textContent).toContain(
+      'Link Google Sheets to assign custom Anki tags',
+    );
+
+    // Anki Setup Guide stays hidden before clicking Connect Anki
+    const ankiGuide = document.getElementById('anki-guide');
+    expect(ankiGuide?.hidden ?? true).toBe(true);
+
+    // 2-col export buttons in CSV, XLSX, APKG order (TSV hidden by default) with no "EXPORT" text
+    const exportGrid = document.querySelector('.export-buttons');
+    expect(exportGrid).not.toBeNull();
+    const exportButtons = Array.from(exportGrid!.querySelectorAll('.export-btn')) as HTMLButtonElement[];
+    expect(exportButtons.map((btn) => btn.dataset.format)).toEqual(['csv', 'xlsx', 'apkg']);
+    for (const btn of exportButtons) {
+      expect(btn.textContent?.toUpperCase()).not.toContain('EXPORT');
+    }
+
+    // APKG button uses star icon (not cube/box) and "APKG" + smaller ".export-btn-sublabel" "(Anki)"
+    const apkgBtn = exportButtons.find((btn) => btn.dataset.format === 'apkg')!;
+    expect(apkgBtn.getAttribute('aria-label')).toBe('Export APKG (Anki)');
+    expect(apkgBtn.textContent).toContain('APKG');
+    const apkgSublabel = apkgBtn.querySelector('.export-btn-sublabel');
+    expect(apkgSublabel?.textContent?.trim()).toBe('(Anki)');
+    const apkgSvg = apkgBtn.querySelector('svg');
+    expect(apkgSvg).not.toBeNull();
+    expect(apkgSvg?.innerHTML).not.toContain('M21 16V8');
   });
 
-  it('renders #logged-out-banner on Home when Duolingo session is logged out', async () => {
+  it('shows Anki Setup Guide only after clicking Connect Anki and connection fails', async () => {
+    loadPopupHtmlIntoDocument(document);
+    const harness = createHarness({
+      ankiCheckError: new Error('AnkiConnect unreachable'),
+    });
+
+    activeShell = await initPopupShell(document, {
+      storageRepo: harness.storageRepo,
+      duolingoRepo: harness.duolingoRepo,
+      sheetsRepo: harness.sheetsRepo,
+      ankiRepo: harness.ankiRepo,
+      syncService: harness.syncService,
+      sendBackgroundMessage: harness.sendBackgroundMessage,
+    });
+
+    await vi.waitFor(() => {
+      const btn = document.getElementById('btn-connect-anki') as HTMLButtonElement | null;
+      expect(btn).not.toBeNull();
+      expect(btn?.disabled).toBe(false);
+    });
+
+    expect(document.getElementById('anki-guide')?.hidden ?? true).toBe(true);
+
+    (document.getElementById('btn-connect-anki') as HTMLButtonElement).click();
+
+    await vi.waitFor(() => {
+      const guide = document.getElementById('anki-guide');
+      expect(guide).not.toBeNull();
+      expect(guide?.hidden).toBe(false);
+      expect(guide?.textContent).toContain('Anki Setup Guide');
+    });
+  });
+
+  it('renders #logged-out-banner with exact copy and safe Duolingo log in link', async () => {
     loadPopupHtmlIntoDocument(document);
     const harness = createHarness({
       authResponse: {
@@ -236,11 +457,18 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(banner?.hidden).toBe(false);
     });
 
-    const chooser = document.getElementById('language-chooser');
-    expect(chooser?.hidden).toBe(true);
+    const banner = document.getElementById('logged-out-banner') as HTMLElement;
+    expect(banner.textContent).toBe('Unable to connect to Duolingo. Check your internet or log in.');
+    const link = banner.querySelector('a.inline-action-link') as HTMLAnchorElement | null;
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toBe('log in');
+    expect(link?.getAttribute('href')).toBe('https://www.duolingo.com/');
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(document.getElementById('language-chooser')?.hidden).toBe(true);
   });
 
-  it('switches to #tab-settings, renders real Settings controls, and reflects updated settings on Home', async () => {
+  it('renders revised Settings without OAuth or hideHomeConnections, with Simplify romanization and separate Anki/Export sections', async () => {
     loadPopupHtmlIntoDocument(document);
     const harness = createHarness();
 
@@ -253,42 +481,155 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       sendBackgroundMessage: harness.sendBackgroundMessage,
     });
 
-    await vi.waitFor(() => {
-      expect(document.getElementById('language-chooser')?.hidden).toBe(false);
-    });
-
-    const tabSettings = document.getElementById('tab-settings') as HTMLButtonElement;
-    tabSettings.click();
-
+    (document.getElementById('tab-settings') as HTMLButtonElement).click();
     expect(activeShell.getActiveTab()).toBe('settings');
 
     await vi.waitFor(() => {
       expect(document.getElementById('chk-simplify-romanization')).not.toBeNull();
       expect(document.getElementById('input-anki-deck')).not.toBeNull();
       expect(document.getElementById('export-options-list')).not.toBeNull();
-      expect(document.getElementById('input-google-client-id')).not.toBeNull();
-      expect(document.getElementById('google-redirect-url')).not.toBeNull();
     });
 
-    const chkHideHome = document.getElementById('chk-hide-home-connections') as HTMLInputElement;
-    chkHideHome.checked = true;
-    chkHideHome.dispatchEvent(new Event('change'));
+    // Removed legacy controls
+    expect(document.getElementById('input-google-client-id')).toBeNull();
+    expect(document.getElementById('google-redirect-url')).toBeNull();
+    expect(document.getElementById('chk-hide-home-connections')).toBeNull();
+    expect(document.getElementById('settings-connections')).toBeNull();
 
-    await vi.waitFor(async () => {
-      const saved = await harness.storageRepo.getSettings();
-      expect(saved.hideHomeConnections).toBe(true);
-    });
+    // Concise romanization label
+    const simplifyLabel = document.getElementById('chk-simplify-romanization')?.closest('label');
+    expect(simplifyLabel?.textContent?.trim()).toBe('Simplify romanization');
 
-    const tabHome = document.getElementById('tab-home') as HTMLButtonElement;
-    tabHome.click();
+    // Separate Anki and Export accordions
+    const ankiAccordion = document.querySelector('[data-accordion-id="settings.anki"]');
+    const exportAccordion = document.querySelector('[data-accordion-id="settings.export"]');
+    expect(ankiAccordion).not.toBeNull();
+    expect(exportAccordion).not.toBeNull();
+    expect(ankiAccordion?.contains(document.getElementById('input-anki-deck'))).toBe(true);
+    expect(ankiAccordion?.contains(document.getElementById('export-options-list'))).toBe(false);
+    expect(exportAccordion?.contains(document.getElementById('export-options-list'))).toBe(true);
+
+    // Default export order CSV, XLSX, APKG, TSV
+    const formatOrder = Array.from(
+      document.querySelectorAll('#export-options-list > li[data-format]'),
+    ).map((li) => (li as HTMLElement).dataset.format);
+    expect(formatOrder).toEqual(['csv', 'xlsx', 'apkg', 'tsv']);
+
+    // Accounts disconnect buttons use Title Case labels and .btn-title-case
+    const connectedState: ConnectionState = {
+      googleSheetsConnected: true,
+      googleAccessToken: 'valid-token',
+      googleTokenExpiresAt: Date.now() + 3_600_000,
+      googleSpreadsheetId: 'sheet-1',
+      googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+      ankiConnectConnected: true,
+      ankiConnectUrl: 'http://127.0.0.1:8765',
+    };
+    await harness.storageRepo.saveConnectionState(connectedState);
+    await activeShell.context.onConnectionsChanged(connectedState);
+
+    (document.getElementById('tab-home') as HTMLButtonElement).click();
+    (document.getElementById('tab-settings') as HTMLButtonElement).click();
 
     await vi.waitFor(() => {
-      const homeConnections = document.getElementById('home-connections');
-      expect(homeConnections?.hidden).toBe(true);
+      const disconnectGoogle = document.getElementById('btn-disconnect-google') as HTMLButtonElement | null;
+      const disconnectAnki = document.getElementById('btn-disconnect-anki') as HTMLButtonElement | null;
+      expect(disconnectGoogle?.hidden).toBe(false);
+      expect(disconnectAnki?.hidden).toBe(false);
+      expect(disconnectGoogle?.textContent?.trim()).toBe('Disconnect Google Sheets');
+      expect(disconnectAnki?.textContent?.trim()).toBe('Disconnect Anki');
+      expect(disconnectGoogle?.classList.contains('btn-title-case')).toBe(true);
+      expect(disconnectAnki?.classList.contains('btn-title-case')).toBe(true);
     });
   });
 
-  it('reveals #tab-spreadsheet when Google Sheets connects, mounts real Spreadsheet view, and hides/returns Home on disconnect', async () => {
+  it('persists independent accordion states across Home, Spreadsheet, and Settings tabs', async () => {
+    loadPopupHtmlIntoDocument(document);
+    const harness = createHarness({
+      rowsByTab: {
+        'en->ko': [{ word: '물', translation: 'water', romanization: 'mul', tags: 'duo' }],
+      },
+    });
+    const connectedState: ConnectionState = {
+      googleSheetsConnected: true,
+      googleAccessToken: 'valid-token',
+      googleTokenExpiresAt: Date.now() + 3_600_000,
+      googleSpreadsheetId: 'sheet-1',
+      googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+      ankiConnectConnected: false,
+      ankiConnectUrl: 'http://127.0.0.1:8765',
+    };
+    await harness.storageRepo.saveConnectionState(connectedState);
+
+    activeShell = await initPopupShell(document, {
+      storageRepo: harness.storageRepo,
+      duolingoRepo: harness.duolingoRepo,
+      sheetsRepo: harness.sheetsRepo,
+      ankiRepo: harness.ankiRepo,
+      syncService: harness.syncService,
+      sendBackgroundMessage: harness.sendBackgroundMessage,
+    });
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-accordion-id="home.course"] .accordion-trigger')).not.toBeNull();
+    });
+
+    const homeCourseTrigger = document.querySelector(
+      '[data-accordion-id="home.course"] .accordion-trigger',
+    ) as HTMLButtonElement;
+    homeCourseTrigger.click();
+
+    await vi.waitFor(async () => {
+      const states = await harness.storageRepo.getAccordionStates();
+      expect(states['home.course']).toBe(false);
+    });
+    expect(homeCourseTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(
+      document.querySelector('[data-accordion-id="home.course"]')?.classList.contains('is-collapsed'),
+    ).toBe(true);
+
+    // Settings accordion toggles independently
+    (document.getElementById('tab-settings') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-accordion-id="settings.anki"] .accordion-trigger')).not.toBeNull();
+    });
+    const settingsAnkiTrigger = document.querySelector(
+      '[data-accordion-id="settings.anki"] .accordion-trigger',
+    ) as HTMLButtonElement;
+    settingsAnkiTrigger.click();
+
+    await vi.waitFor(async () => {
+      const states = await harness.storageRepo.getAccordionStates();
+      expect(states['home.course']).toBe(false);
+      expect(states['settings.anki']).toBe(false);
+    });
+    expect(
+      document
+        .querySelector('[data-accordion-id="settings.export"] .accordion-trigger')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+
+    // Spreadsheet accordion toggles independently
+    (document.getElementById('tab-spreadsheet') as HTMLButtonElement).click();
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('.spreadsheet-view .accordion[data-accordion-id]').length).toBeGreaterThan(0);
+    });
+    const firstSheetAccordion = document.querySelector(
+      '.spreadsheet-view .accordion[data-accordion-id]',
+    ) as HTMLElement;
+    const firstSheetId = firstSheetAccordion.dataset.accordionId!;
+    const firstSheetTrigger = firstSheetAccordion.querySelector('.accordion-trigger') as HTMLButtonElement;
+    firstSheetTrigger.click();
+
+    await vi.waitFor(async () => {
+      const states = await harness.storageRepo.getAccordionStates();
+      expect(states['home.course']).toBe(false);
+      expect(states['settings.anki']).toBe(false);
+      expect(states[firstSheetId]).toBe(false);
+    });
+  });
+
+  it('reveals #tab-spreadsheet when Google Sheets connects, mounts Spreadsheet view, and hides/returns Home on disconnect', async () => {
     loadPopupHtmlIntoDocument(document);
     const harness = createHarness({
       rowsByTab: {
@@ -310,13 +651,7 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(document.getElementById('language-chooser')?.hidden).toBe(false);
     });
 
-    // Switch active course to Spanish on Home before opening Spreadsheet
-    const spanishChip = document.querySelector(
-      'button[data-course-id="DUOLINGO_ES_EN"]',
-    ) as HTMLButtonElement | null;
-    expect(spanishChip).not.toBeNull();
-    spanishChip?.click();
-
+    selectCourseFromCombobox(document, 'span', 'Spanish');
     await vi.waitFor(() => {
       expect(activeShell?.context.getActiveCourse?.()?.id).toBe('DUOLINGO_ES_EN');
     });
@@ -349,6 +684,28 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       expect(wordInput?.value).toBe('agua');
     });
 
+    // Side-by-side actions row, plain template link, inline file extensions, and space-between meta row
+    const actionsRow = document.querySelector('.spreadsheet-actions-row');
+    expect(actionsRow).not.toBeNull();
+    expect(actionsRow?.contains(document.getElementById('btn-sanitize'))).toBe(true);
+    expect(actionsRow?.contains(document.getElementById('btn-fill-romanization'))).toBe(true);
+
+    const templateLink = document.getElementById('btn-download-template') as HTMLButtonElement | null;
+    expect(templateLink).not.toBeNull();
+    expect(templateLink?.textContent?.trim()).toBe('Download template (.csv)');
+    expect(templateLink?.classList.contains('template-download-link')).toBe(true);
+    expect(templateLink?.classList.contains('btn-secondary')).toBe(false);
+
+    const filePickerRow = document.querySelector('.file-picker-row');
+    expect(filePickerRow).not.toBeNull();
+    expect(filePickerRow?.contains(document.getElementById('input-import-file'))).toBe(true);
+    expect(filePickerRow?.querySelector('.file-picker-exts')?.textContent).toContain('.csv, .tsv, .xlsx, .xls');
+
+    const metaRow = document.querySelector('.spreadsheet-meta-row');
+    expect(metaRow).not.toBeNull();
+    expect(metaRow?.contains(document.getElementById('spreadsheet-summary'))).toBe(true);
+    expect(metaRow?.contains(document.getElementById('link-open-sheet'))).toBe(true);
+
     expect(harness.sheetsRepo.readAllRows).toHaveBeenCalledWith(
       'valid-token',
       'sheet-1',
@@ -366,13 +723,9 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
 
     expect(tabSpreadsheet.hidden).toBe(true);
     expect(activeShell.getActiveTab()).toBe('home');
-
-    await vi.waitFor(() => {
-      expect(document.getElementById('language-chooser')?.hidden).toBe(false);
-    });
   });
 
-  it('supports arrow-key, Home, and End tab navigation, sets tabindex="0" on #tab-panel, updates #global-loading, and clears stale messages on revisit', async () => {
+  it('supports arrow-key, Home, and End tab navigation, sets tabindex="0" on #tab-panel, and clears stale Home messages on revisit', async () => {
     loadPopupHtmlIntoDocument(document);
     const tabPanel = document.getElementById('tab-panel') as HTMLElement;
     expect(tabPanel.getAttribute('tabindex')).toBe('0');
@@ -400,15 +753,6 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     const tabHome = document.getElementById('tab-home') as HTMLButtonElement;
     const tabSpreadsheet = document.getElementById('tab-spreadsheet') as HTMLButtonElement;
     const tabSettings = document.getElementById('tab-settings') as HTMLButtonElement;
-    const globalLoading = document.getElementById('global-loading') as HTMLElement;
-    const globalLoadingLabel = document.getElementById('global-loading-label') as HTMLElement;
-
-    // #global-loading reflects onLoadingChange transitions
-    activeShell.context.onLoadingChange({ loading: true, label: 'Syncing vocabulary...' });
-    expect(globalLoading.hidden).toBe(false);
-    expect(globalLoadingLabel.textContent).toBe('Syncing vocabulary...');
-    activeShell.context.onLoadingChange({ loading: false, error: '' });
-    expect(globalLoading.hidden).toBe(true);
 
     await vi.waitFor(() => {
       expect(document.getElementById('language-chooser')?.hidden).toBe(false);
@@ -441,8 +785,7 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     expect(tabSpreadsheet.hidden).toBe(false);
 
     // Trigger sync on Home so syncStatusMessage and warnings appear
-    const syncBtn = document.getElementById('btn-sync') as HTMLButtonElement;
-    syncBtn.click();
+    (document.getElementById('btn-sync') as HTMLButtonElement).click();
     await vi.waitFor(() => {
       expect(document.getElementById('home-sync-section')?.textContent).toContain('Google Sheets updated');
       expect(document.getElementById('home-sync-section')?.textContent).toContain(
@@ -450,7 +793,7 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       );
     });
 
-    // Keyboard navigation Home -> Spreadsheet -> Settings -> Home -> End
+    // Keyboard navigation Home -> Spreadsheet -> Settings -> Home
     tabHome.focus();
     tabHome.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     expect(activeShell.getActiveTab()).toBe('spreadsheet');
@@ -460,24 +803,6 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
     expect(activeShell.getActiveTab()).toBe('settings');
     expect(document.activeElement).toBe(tabSettings);
 
-    // Set a statusMessage in Settings (via Connect Anki), then revisit Home and Settings
-    await vi.waitFor(() => {
-      expect(document.getElementById('chk-hide-home-connections')).not.toBeNull();
-    });
-    const chkHideHome = document.getElementById('chk-hide-home-connections') as HTMLInputElement;
-    chkHideHome.checked = true;
-    chkHideHome.dispatchEvent(new Event('change'));
-    await vi.waitFor(() => {
-      expect(document.getElementById('btn-settings-connect-anki')).not.toBeNull();
-    });
-    (document.getElementById('btn-settings-connect-anki') as HTMLButtonElement).click();
-    await vi.waitFor(() => {
-      const banner = document.getElementById('settings-status-banner');
-      expect(banner?.hidden).toBe(false);
-      expect(banner?.textContent).toContain('Connected to AnkiConnect');
-    });
-
-    // Revisit Home via Home key -> stale syncStatusMessage & warnings cleared
     tabSettings.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     expect(activeShell.getActiveTab()).toBe('home');
     expect(document.activeElement).toBe(tabHome);
@@ -486,14 +811,6 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       const syncSection = document.getElementById('home-sync-section');
       expect(syncSection?.textContent).not.toContain('Google Sheets updated');
       expect(syncSection?.textContent).not.toContain('Check custom tag formatting.');
-    });
-
-    // Revisit Settings -> stale statusMessage cleared
-    tabSettings.click();
-    await vi.waitFor(() => {
-      const banner = document.getElementById('settings-status-banner');
-      expect(banner?.hidden).toBe(true);
-      expect(banner?.textContent).toBe('');
     });
   });
 });
