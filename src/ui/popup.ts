@@ -1,4 +1,4 @@
-import type { ConnectionState } from '../models/settings';
+import { detectPlatform, type ConnectionState } from '../models/settings';
 import type { BackgroundRequest, OperationStatus } from '../models/sync';
 import type { DuolingoCourse } from '../models/vocab';
 import { DefaultAnkiRepository } from '../repositories/anki.repo';
@@ -72,10 +72,29 @@ function setElementVisible(el: HTMLElement | null, visible: boolean): void {
   el.classList.toggle('is-hidden', !visible);
 }
 
+function applyPlatformClasses(doc: Document): void {
+  const platform = detectPlatform();
+  const targets = [doc.documentElement, doc.getElementById('app')].filter(
+    (el): el is HTMLElement => el !== null,
+  );
+  for (const el of targets) {
+    el.classList.remove('platform-chrome', 'platform-firefox', 'platform-firefox-mobile');
+    if (platform.isFirefoxMobile) {
+      el.classList.add('platform-firefox', 'platform-firefox-mobile');
+    } else if (platform.isFirefox) {
+      el.classList.add('platform-firefox');
+    } else {
+      el.classList.add('platform-chrome');
+    }
+  }
+}
+
 export async function initPopupShell(
   doc: Document = document,
   overrides: Partial<ControllerContext> & PopupViewFactories = {},
 ): Promise<PopupShellHandle> {
+  applyPlatformClasses(doc);
+
   const tabHomeBtn = doc.getElementById('tab-home') as HTMLButtonElement | null;
   const tabSpreadsheetBtn = doc.getElementById('tab-spreadsheet') as HTMLButtonElement | null;
   const tabSettingsBtn = doc.getElementById('tab-settings') as HTMLButtonElement | null;
@@ -118,15 +137,17 @@ export async function initPopupShell(
       return;
     }
 
+    const trimmedLabel = status.label?.trim() ?? '';
+    const hasLabel = trimmedLabel.length > 0;
+
     setElementVisible(globalLoadingEl, status.loading);
+    if (globalLoadingEl) {
+      globalLoadingEl.setAttribute('aria-label', hasLabel ? trimmedLabel : 'Loading');
+      globalLoadingEl.classList.toggle('is-icon-only', !hasLabel);
+    }
     if (globalLoadingLabelEl) {
-      globalLoadingLabelEl.textContent = status.label && status.label.trim().length > 0
-        ? status.label
-        : 'Loading...';
-    } else if (globalLoadingEl) {
-      globalLoadingEl.textContent = status.loading
-        ? (status.label && status.label.trim().length > 0 ? status.label : 'Loading...')
-        : '';
+      globalLoadingLabelEl.textContent = hasLabel ? trimmedLabel : '';
+      setElementVisible(globalLoadingLabelEl, status.loading && hasLabel);
     }
 
     if (globalErrorEl) {
