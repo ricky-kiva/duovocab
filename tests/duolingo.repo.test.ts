@@ -1161,6 +1161,199 @@ describe('duolingo.content.ts bridge', () => {
     });
   });
 
+  it('automatically switches active Duolingo course via PATCH, fetches target words, and restores original course in finally', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Initial context: German is active, Korean is enrolled
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_DE_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+          currentCourse: {
+            pathSectioned: [
+              {
+                units: [
+                  {
+                    levels: [
+                      {
+                        state: 'passed',
+                        finishedSessions: 4,
+                        pathLevelMetadata: { skillId: 'de-skill', crownLevelIndex: 0 },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      // 2. PATCH switch to DUOLINGO_KO_EN
+      .mockResolvedValueOnce(jsonResponse({ currentCourseId: 'DUOLINGO_KO_EN' }))
+      // 3. Re-fetch context: Korean is now active with progressed skill
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+          currentCourse: {
+            pathSectioned: [
+              {
+                units: [
+                  {
+                    levels: [
+                      {
+                        state: 'passed',
+                        finishedSessions: 4,
+                        pathLevelMetadata: { skillId: 'ko-skill-1', crownLevelIndex: 0 },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      // 4. POST Korean learned-lexemes
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '하얀색', translations: ['white'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      )
+      // 5. PATCH restore DUOLINGO_DE_EN
+      .mockResolvedValueOnce(jsonResponse({ currentCourseId: 'DUOLINGO_DE_EN' }));
+
+    // Put German text in DOM to ensure DOM is NEVER scraped during auto-switch
+    document.body.innerHTML = `<main><ul><li class="_2g-qq"><div><h3>Hund</h3><p>dog</p></div></li></ul></main>`;
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        sleep: async () => {},
+        doc: document,
+        pathname: '/practice-hub/words',
+      },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://www.duolingo.com/2017-06-30/users/1299751520',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ currentCourseId: 'DUOLINGO_KO_EN' }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      'https://www.duolingo.com/2017-06-30/users/1299751520/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          lastTotalLexemeCount: 0,
+          progressedSkills: [
+            { finishedLevels: 1, finishedSessions: 4, skillId: { id: 'ko-skill-1' } },
+          ],
+        }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      5,
+      'https://www.duolingo.com/2017-06-30/users/1299751520',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ currentCourseId: 'DUOLINGO_DE_EN' }),
+      }),
+    );
+  });
+
+  it('always restores original course in finally and surfaces loud warning if restore fails after retries', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Initial context: German active
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_DE_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+        }),
+      )
+      // 2. PATCH switch to Korean succeeds
+      .mockResolvedValueOnce(jsonResponse({ currentCourseId: 'DUOLINGO_KO_EN' }))
+      // 3. Switched context: Korean active
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+        }),
+      )
+      // 4. POST Korean succeeds
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '물', translations: ['water'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      )
+      // 5-7. Restore PATCH fails on initial + 2 retries
+      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500))
+      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500))
+      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500));
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        sleep: async () => {},
+        doc: document,
+        pathname: '/learn',
+      },
+    );
+
+    expect('ok' in response && response.ok).toBe(true);
+    if ('ok' in response && response.ok) {
+      expect(response.lexemes).toEqual([
+        { word: '물', translation: 'water', fromLanguage: 'en', learningLanguage: 'ko' },
+      ]);
+      expect(response.warning).toMatch(/restore/i);
+      expect(response.warning).toContain('en->de');
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+  });
+
   it('does NOT scrape Korean words from /practice-hub/words DOM when requested course is German (en->de)', async () => {
     const jwt = createFakeJwt({ sub: '1299751520' });
     const fetchMock = vi

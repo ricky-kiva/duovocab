@@ -501,6 +501,7 @@ export class HomeController {
     readonly lexemes: readonly DuolingoLexeme[];
     readonly duolingoCheckSkipped: boolean;
     readonly skipReason?: string;
+    readonly warning?: string;
   }> {
     const fromLanguage = course?.fromLanguage ?? settings.selectedFromLanguage;
     const learningLanguage = course?.learningLanguage ?? settings.selectedLearningLanguage;
@@ -520,7 +521,11 @@ export class HomeController {
     });
 
     if (response.ok) {
-      return { lexemes: response.lexemes, duolingoCheckSkipped: false };
+      return {
+        lexemes: response.lexemes,
+        duolingoCheckSkipped: false,
+        ...(response.warning !== undefined ? { warning: response.warning } : {}),
+      };
     }
 
     if (!response.authenticated) {
@@ -565,10 +570,8 @@ export class HomeController {
       }
 
       connections = await this.ensureFreshGoogleConnection(connections);
-      const { lexemes, duolingoCheckSkipped, skipReason } = await this.fetchActiveCourseLexemes(
-        this.state.activeCourse,
-        settings,
-      );
+      const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
+        await this.fetchActiveCourseLexemes(this.state.activeCourse, settings);
 
       const result = await this.ctx.syncService.sync({
         courseKey,
@@ -604,7 +607,7 @@ export class HomeController {
         settings,
         connections: latestConnections,
         syncStatusMessage,
-        warnings: result.warnings,
+        warnings: fetchWarning ? [fetchWarning, ...result.warnings] : result.warnings,
         error: undefined,
       });
       this.setLoading(false, undefined, '');

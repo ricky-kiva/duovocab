@@ -3,8 +3,7 @@ import {
   DuolingoAuthError,
   extractJwtFromCookieString,
   extractUserIdFromJwt,
-  fetchCourseContextDirect,
-  fetchCourseLexemesWithContext,
+  fetchCourseLexemesAutoSwitch,
   fetchUserAndCoursesDirect,
   formatCourseMismatchError,
   scrapePracticeHubDom,
@@ -89,35 +88,29 @@ export async function handleDuolingoContentMessage(
     };
   }
 
-  const fetchFn = deps.fetchFn ?? globalThis.fetch;
   let currentCoursePair: { readonly fromLanguage: string; readonly learningLanguage: string } | null =
     null;
+  let didSwitch = false;
 
   try {
-    const context = await fetchCourseContextDirect(
-      userId,
-      request.fromLanguage,
-      request.learningLanguage,
-      {
-        fetchFn,
-        jwtToken,
-      },
-    );
-    currentCoursePair = context.currentCoursePair;
-
-    const { lexemes } = await fetchCourseLexemesWithContext(
+    const autoResult = await fetchCourseLexemesAutoSwitch(
       userId,
       request.fromLanguage,
       request.learningLanguage,
       {
         jwtToken,
-        progressedSkills: context.skills,
         fetchFn: deps.fetchFn,
         sleep: deps.sleep,
         random: deps.random,
+        onContext: (ctx) => {
+          currentCoursePair = ctx.currentCoursePair;
+        },
       },
     );
-    if (lexemes.length === 0) {
+    didSwitch = autoResult.switched;
+    const { lexemes } = autoResult;
+
+    if (lexemes.length === 0 && !didSwitch) {
       if (
         doc &&
         pathname.includes('/practice-hub/words') &&
@@ -151,6 +144,7 @@ export async function handleDuolingoContentMessage(
       ok: true,
       lexemes,
       source: 'api',
+      ...(autoResult.warning !== undefined ? { warning: autoResult.warning } : {}),
     };
   } catch (err) {
     if (err instanceof DuolingoAuthError) {
@@ -162,6 +156,7 @@ export async function handleDuolingoContentMessage(
     }
 
     if (
+      !didSwitch &&
       doc &&
       pathname.includes('/practice-hub/words') &&
       doesCoursePairMatch(currentCoursePair, request.fromLanguage, request.learningLanguage)
