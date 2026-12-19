@@ -22,23 +22,26 @@ export interface ConnectionState {
   readonly ankiConnectUrl: string;       // default 'http://127.0.0.1:8765'
 }
 
+export type AccordionStates = Readonly<Record<string, boolean>>;
+
+export const DEFAULT_GOOGLE_CLIENT_ID =
+  '864815415076-dnae8qbtm7uqskr2k4437vl7dcd6lj4b.apps.googleusercontent.com';
+
 export interface AppSettings {
   readonly simplifyRomanization: boolean;    // default false
   readonly disableRomanization: boolean;     // default false
   readonly ankiDeckTitle: string;            // default 'Duovocab'
-  readonly exportOptions: readonly ExportOptionConfig[]; // default: apkg(true), csv(true), xlsx(true), tsv(false)
-  readonly hideHomeConnections: boolean;     // default false
+  readonly exportOptions: readonly ExportOptionConfig[]; // default: csv(true), xlsx(true), apkg(true), tsv(false)
   readonly includeNonDuolingoWords: boolean; // default true
   readonly selectedCourseId?: string;
   readonly selectedFromLanguage?: string;
   readonly selectedLearningLanguage?: string;
-  readonly googleClientId?: string;          // User-configured OAuth Client ID (or VITE_GOOGLE_CLIENT_ID fallback; never commit secrets)
 }
 
 export const DEFAULT_EXPORT_OPTIONS: readonly ExportOptionConfig[] = [
-  { format: 'apkg', visible: true },
   { format: 'csv', visible: true },
   { format: 'xlsx', visible: true },
+  { format: 'apkg', visible: true },
   { format: 'tsv', visible: false },
 ];
 
@@ -47,7 +50,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   disableRomanization: false,
   ankiDeckTitle: 'Duovocab',
   exportOptions: DEFAULT_EXPORT_OPTIONS,
-  hideHomeConnections: false,
   includeNonDuolingoWords: true,
 };
 

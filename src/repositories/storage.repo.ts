@@ -16,10 +16,11 @@ export interface StorageBackend {
 }
 
 const SETTINGS_STORAGE_KEY = 'duovocab_settings';
+const ACCORDION_STATES_STORAGE_KEY = 'duovocab:accordionStates';
 const CONNECTIONS_STORAGE_KEY = 'duovocab_connections';
 const COURSE_CACHE_KEY_PREFIX = 'duovocab_course_cache:';
 
-const VALID_EXPORT_FORMATS: readonly ExportFormat[] = ['apkg', 'csv', 'xlsx', 'tsv'];
+const VALID_EXPORT_FORMATS: readonly ExportFormat[] = ['csv', 'xlsx', 'apkg', 'tsv'];
 
 interface BrowserPromiseStorageArea {
   get(keys?: string | string[] | null): Promise<Record<string, unknown>>;
@@ -180,7 +181,6 @@ function sanitizeSettings(raw: unknown): AppSettings {
   const selectedCourseId = sanitizeOptionalString(raw.selectedCourseId);
   const selectedFromLanguage = sanitizeOptionalString(raw.selectedFromLanguage);
   const selectedLearningLanguage = sanitizeOptionalString(raw.selectedLearningLanguage);
-  const googleClientId = sanitizeOptionalString(raw.googleClientId);
 
   return {
     simplifyRomanization:
@@ -193,10 +193,6 @@ function sanitizeSettings(raw: unknown): AppSettings {
         : DEFAULT_APP_SETTINGS.disableRomanization,
     ankiDeckTitle,
     exportOptions: normalizeExportOptions(raw.exportOptions),
-    hideHomeConnections:
-      typeof raw.hideHomeConnections === 'boolean'
-        ? raw.hideHomeConnections
-        : DEFAULT_APP_SETTINGS.hideHomeConnections,
     includeNonDuolingoWords:
       typeof raw.includeNonDuolingoWords === 'boolean'
         ? raw.includeNonDuolingoWords
@@ -204,8 +200,20 @@ function sanitizeSettings(raw: unknown): AppSettings {
     ...(selectedCourseId !== undefined ? { selectedCourseId } : {}),
     ...(selectedFromLanguage !== undefined ? { selectedFromLanguage } : {}),
     ...(selectedLearningLanguage !== undefined ? { selectedLearningLanguage } : {}),
-    ...(googleClientId !== undefined ? { googleClientId } : {}),
   };
+}
+
+function sanitizeAccordionStates(raw: unknown): Record<string, boolean> {
+  if (!isRecord(raw)) {
+    return {};
+  }
+  const sanitized: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'boolean') {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
 }
 
 function sanitizeGoogleSheetTabs(raw: unknown): Readonly<Record<string, number>> | undefined {
@@ -312,6 +320,7 @@ function sanitizeCourseSyncCache(courseKey: string, raw: unknown): CourseSyncCac
 
 export class StorageRepository {
   private readonly backend: StorageBackend;
+  private accordionWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(backend?: StorageBackend) {
     this.backend = backend ?? createDefaultStorageBackend();
@@ -330,6 +339,27 @@ export class StorageRepository {
     });
     await this.backend.set({ [SETTINGS_STORAGE_KEY]: merged });
     return merged;
+  }
+
+  async getAccordionStates(): Promise<Record<string, boolean>> {
+    const result = await this.backend.get(ACCORDION_STATES_STORAGE_KEY);
+    return sanitizeAccordionStates(result[ACCORDION_STATES_STORAGE_KEY]);
+  }
+
+  async setAccordionState(sectionId: string, expanded: boolean): Promise<Record<string, boolean>> {
+    let nextResult: Record<string, boolean> = {};
+    const operation = this.accordionWriteQueue.then(async () => {
+      const current = await this.getAccordionStates();
+      const updated: Record<string, boolean> = {
+        ...current,
+        [sectionId]: expanded,
+      };
+      await this.backend.set({ [ACCORDION_STATES_STORAGE_KEY]: updated });
+      nextResult = { ...updated };
+    });
+    this.accordionWriteQueue = operation.catch(() => undefined);
+    await operation;
+    return nextResult;
   }
 
   async getConnectionState(): Promise<ConnectionState> {

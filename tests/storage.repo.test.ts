@@ -3,7 +3,9 @@ import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_CONNECTION_STATE,
   DEFAULT_EXPORT_OPTIONS,
+  DEFAULT_GOOGLE_CLIENT_ID,
   detectPlatform,
+  type AccordionStates,
 } from '../src/models/settings';
 import type { CourseSyncCache } from '../src/models/sync';
 import {
@@ -220,12 +222,40 @@ describe('detectPlatform', () => {
   });
 });
 
+describe('settings defaults and constants', () => {
+  it('exports the internal DEFAULT_GOOGLE_CLIENT_ID', () => {
+    expect(DEFAULT_GOOGLE_CLIENT_ID).toBe(
+      '864815415076-dnae8qbtm7uqskr2k4437vl7dcd6lj4b.apps.googleusercontent.com',
+    );
+  });
+
+  it('orders DEFAULT_EXPORT_OPTIONS as CSV, XLSX, APKG, TSV with TSV hidden by default', () => {
+    expect(DEFAULT_EXPORT_OPTIONS).toEqual([
+      { format: 'csv', visible: true },
+      { format: 'xlsx', visible: true },
+      { format: 'apkg', visible: true },
+      { format: 'tsv', visible: false },
+    ]);
+  });
+
+  it('omits removed legacy keys googleClientId and hideHomeConnections from DEFAULT_APP_SETTINGS', () => {
+    expect('googleClientId' in DEFAULT_APP_SETTINGS).toBe(false);
+    expect('hideHomeConnections' in DEFAULT_APP_SETTINGS).toBe(false);
+  });
+});
+
 describe('StorageRepository', () => {
   describe('settings management', () => {
     it('returns default settings when storage is empty', async () => {
       const repo = new StorageRepository(createMemoryStorageBackend());
       const settings = await repo.getSettings();
       expect(settings).toEqual(DEFAULT_APP_SETTINGS);
+      expect(settings.exportOptions).toEqual([
+        { format: 'csv', visible: true },
+        { format: 'xlsx', visible: true },
+        { format: 'apkg', visible: true },
+        { format: 'tsv', visible: false },
+      ]);
     });
 
     it('merges partial settings updates without overwriting unrelated fields', async () => {
@@ -234,20 +264,55 @@ describe('StorageRepository', () => {
       await repo.saveSettings({
         simplifyRomanization: true,
         ankiDeckTitle: 'Korean Core',
-        googleClientId: 'client-123.apps.googleusercontent.com',
       });
 
       const updated = await repo.saveSettings({
-        hideHomeConnections: true,
+        disableRomanization: true,
       });
 
       expect(updated).toEqual({
         ...DEFAULT_APP_SETTINGS,
         simplifyRomanization: true,
+        disableRomanization: true,
         ankiDeckTitle: 'Korean Core',
-        hideHomeConnections: true,
-        googleClientId: 'client-123.apps.googleusercontent.com',
       });
+    });
+
+    it('strips legacy persisted googleClientId and hideHomeConnections keys on getSettings', async () => {
+      const backend = createMemoryStorageBackend({
+        duovocab_settings: {
+          simplifyRomanization: true,
+          disableRomanization: false,
+          ankiDeckTitle: 'Legacy Deck',
+          includeNonDuolingoWords: false,
+          googleClientId: 'legacy-client.apps.googleusercontent.com',
+          hideHomeConnections: true,
+          exportOptions: [
+            { format: 'csv', visible: true },
+            { format: 'xlsx', visible: false },
+            { format: 'apkg', visible: true },
+            { format: 'tsv', visible: false },
+          ],
+        },
+      });
+      const repo = new StorageRepository(backend);
+
+      const settings = await repo.getSettings();
+
+      expect(settings).toEqual({
+        simplifyRomanization: true,
+        disableRomanization: false,
+        ankiDeckTitle: 'Legacy Deck',
+        includeNonDuolingoWords: false,
+        exportOptions: [
+          { format: 'csv', visible: true },
+          { format: 'xlsx', visible: false },
+          { format: 'apkg', visible: true },
+          { format: 'tsv', visible: false },
+        ],
+      });
+      expect('googleClientId' in settings).toBe(false);
+      expect('hideHomeConnections' in settings).toBe(false);
     });
 
     it('recovers safely from corrupted settings and partial exportOptions', async () => {
@@ -256,7 +321,6 @@ describe('StorageRepository', () => {
           simplifyRomanization: 'not-a-boolean',
           disableRomanization: 1,
           ankiDeckTitle: '   ',
-          hideHomeConnections: null,
           includeNonDuolingoWords: 'yes',
           selectedCourseId: 42,
           exportOptions: [
@@ -274,14 +338,13 @@ describe('StorageRepository', () => {
       expect(settings.simplifyRomanization).toBe(false);
       expect(settings.disableRomanization).toBe(false);
       expect(settings.ankiDeckTitle).toBe('Duovocab');
-      expect(settings.hideHomeConnections).toBe(false);
       expect(settings.includeNonDuolingoWords).toBe(true);
       expect(settings.selectedCourseId).toBeUndefined();
       expect(settings.exportOptions).toEqual([
         { format: 'tsv', visible: true },
         { format: 'csv', visible: true },
-        { format: 'apkg', visible: true },
         { format: 'xlsx', visible: true },
+        { format: 'apkg', visible: true },
       ]);
     });
 
@@ -294,6 +357,157 @@ describe('StorageRepository', () => {
       const settings = await repo.getSettings();
       expect(settings).toEqual(DEFAULT_APP_SETTINGS);
       expect(settings.exportOptions).not.toBe(DEFAULT_EXPORT_OPTIONS);
+    });
+  });
+
+  describe('accordion state persistence', () => {
+    it('returns an empty object when no accordion states are stored', async () => {
+      const repo = new StorageRepository(createMemoryStorageBackend());
+      const states: AccordionStates = await repo.getAccordionStates();
+      expect(states).toEqual({});
+    });
+
+    it('persists accordion states under duovocab:accordionStates independently of settings and other sections', async () => {
+      const backend = createMemoryStorageBackend();
+      const repo = new StorageRepository(backend);
+
+      await repo.saveSettings({ ankiDeckTitle: 'Keep Me' });
+      const first = await repo.setAccordionState('home.course', false);
+      const second = await repo.setAccordionState('settings.anki', true);
+      const third = await repo.setAccordionState('home.export', false);
+
+      expect(first).toEqual({ 'home.course': false });
+      expect(second).toEqual({ 'home.course': false, 'settings.anki': true });
+      expect(third).toEqual({
+        'home.course': false,
+        'settings.anki': true,
+        'home.export': false,
+      });
+
+      expect(backend.data['duovocab:accordionStates']).toEqual({
+        'home.course': false,
+        'settings.anki': true,
+        'home.export': false,
+      });
+      expect(await repo.getSettings()).toEqual({
+        ...DEFAULT_APP_SETTINGS,
+        ankiDeckTitle: 'Keep Me',
+      });
+    });
+
+    it('returns sanitized shallow copy containing only boolean entries', async () => {
+      const backend = createMemoryStorageBackend({
+        'duovocab:accordionStates': {
+          'home.course': false,
+          'home.sync': true,
+          badString: 'true',
+          badNumber: 1,
+          badNull: null,
+          badObject: { expanded: true },
+        },
+      });
+      const repo = new StorageRepository(backend);
+
+      const states = await repo.getAccordionStates();
+      expect(states).toEqual({
+        'home.course': false,
+        'home.sync': true,
+      });
+
+      states['home.course'] = true;
+      expect(await repo.getAccordionStates()).toEqual({
+        'home.course': false,
+        'home.sync': true,
+      });
+    });
+
+    it('recovers safely when stored accordion states payload is corrupted', async () => {
+      const backend = createMemoryStorageBackend({
+        'duovocab:accordionStates': ['not', 'an', 'object'],
+      });
+      const repo = new StorageRepository(backend);
+
+      expect(await repo.getAccordionStates()).toEqual({});
+    });
+
+    it('serializes concurrent setAccordionState calls without losing updates', async () => {
+      const store: Record<string, unknown> = {};
+      const delay = (ms: number): Promise<void> =>
+        new Promise((resolve) => {
+          setTimeout(resolve, ms);
+        });
+
+      const slowBackend: StorageBackend = {
+        async get(keys) {
+          await delay(10);
+          const list = Array.isArray(keys) ? keys : [keys];
+          const result: Record<string, unknown> = {};
+          for (const key of list) {
+            if (Object.prototype.hasOwnProperty.call(store, key)) {
+              const value = store[key];
+              result[key] =
+                typeof value === 'object' && value !== null ? { ...(value as object) } : value;
+            }
+          }
+          return result;
+        },
+        async set(items) {
+          await delay(10);
+          for (const [key, value] of Object.entries(items)) {
+            store[key] =
+              typeof value === 'object' && value !== null ? { ...(value as object) } : value;
+          }
+        },
+        async remove(keys) {
+          const list = Array.isArray(keys) ? keys : [keys];
+          for (const key of list) {
+            delete store[key];
+          }
+        },
+      };
+
+      const repo = new StorageRepository(slowBackend);
+
+      await Promise.all([
+        repo.setAccordionState('home.course', false),
+        repo.setAccordionState('home.connections', true),
+        repo.setAccordionState('home.sync', false),
+        repo.setAccordionState('home.export', false),
+        repo.setAccordionState('settings.anki', true),
+      ]);
+
+      expect(await repo.getAccordionStates()).toEqual({
+        'home.course': false,
+        'home.connections': true,
+        'home.sync': false,
+        'home.export': false,
+        'settings.anki': true,
+      });
+    });
+
+    it('continues processing subsequent accordion writes after a failed write', async () => {
+      const memory = createMemoryStorageBackend();
+      let failOnce = true;
+      const flakyBackend: StorageBackend = {
+        get: (keys) => memory.get(keys),
+        async set(items) {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('Temporary write error');
+          }
+          await memory.set(items);
+        },
+        remove: (keys) => memory.remove(keys),
+      };
+
+      const repo = new StorageRepository(flakyBackend);
+
+      await expect(repo.setAccordionState('home.course', false)).rejects.toThrow(
+        'Temporary write error',
+      );
+      const recovered = await repo.setAccordionState('home.sync', false);
+      expect(recovered).toEqual({ 'home.sync': false });
+      expect(await repo.getAccordionStates()).toEqual({ 'home.sync': false });
     });
   });
 
@@ -618,7 +832,7 @@ describe('StorageRepository', () => {
         expect((await repo.getSettings()).ankiDeckTitle).toBe('Chrome Deck');
 
         nextLastError = { message: 'QUOTA_BYTES quota exceeded' };
-        await expect(repo.saveSettings({ hideHomeConnections: true })).rejects.toThrow(
+        await expect(repo.saveSettings({ simplifyRomanization: true })).rejects.toThrow(
           'QUOTA_BYTES quota exceeded',
         );
         await expect(repo.clearCourseSyncCache('en->ko')).rejects.toThrow(
