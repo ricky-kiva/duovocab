@@ -686,6 +686,10 @@ describe('SettingsView', () => {
     const btnDisconnectAnki = accountsSection.querySelector('#btn-disconnect-anki') as HTMLButtonElement;
     expect(btnDisconnectGoogle.hidden).toBe(false);
     expect(btnDisconnectAnki.hidden).toBe(false);
+    expect(btnDisconnectGoogle.textContent).toBe('Disconnect Google Sheets');
+    expect(btnDisconnectAnki.textContent).toBe('Disconnect Anki');
+    expect(btnDisconnectGoogle.classList.contains('btn-title-case')).toBe(true);
+    expect(btnDisconnectAnki.classList.contains('btn-title-case')).toBe(true);
 
     view.unmount();
     container.remove();

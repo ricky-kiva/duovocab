@@ -51,6 +51,10 @@ export interface AnkiRepositoryDeps {
   readonly defaultBaseUrl?: string;
 }
 
+export function isAnkiDuplicateError(err: unknown): boolean {
+  return err instanceof Error && /duplicate/i.test(err.message);
+}
+
 export class AnkiConnectError extends Error {
   readonly action: string;
   readonly status?: number;
@@ -341,22 +345,56 @@ export class DefaultAnkiRepository implements AnkiRepository {
         tags: [...note.tags],
       }));
 
-      const result = await this.invoke(
-        'addNotes',
-        { notes: serialized },
-        baseUrl,
-        OPERATION_TIMEOUT_MS,
-      );
-
-      if (!Array.isArray(result) || result.length !== chunk.length) {
-        throw new AnkiConnectError(
+      try {
+        const result = await this.invoke(
           'addNotes',
-          `Unexpected addNotes response length (expected ${chunk.length}).`,
+          { notes: serialized },
+          baseUrl,
+          OPERATION_TIMEOUT_MS,
         );
-      }
 
-      for (const item of result) {
-        allResults.push(typeof item === 'number' && Number.isFinite(item) ? item : null);
+        if (!Array.isArray(result) || result.length !== chunk.length) {
+          throw new AnkiConnectError(
+            'addNotes',
+            `Unexpected addNotes response length (expected ${chunk.length}).`,
+          );
+        }
+
+        for (const item of result) {
+          allResults.push(typeof item === 'number' && Number.isFinite(item) ? item : null);
+        }
+      } catch (err) {
+        if (!isAnkiDuplicateError(err)) {
+          throw err;
+        }
+        // AnkiConnect/AnkiConnectDroid can reject a batch with
+        // "['cannot create note because it is a duplicate']" instead of returning null entries.
+        // Fall back per-note so non-duplicates are created and duplicates return null cleanly.
+        if (serialized.length === 1) {
+          allResults.push(null);
+          continue;
+        }
+        for (const note of serialized) {
+          try {
+            const singleResult = await this.invoke(
+              'addNote',
+              { note },
+              baseUrl,
+              OPERATION_TIMEOUT_MS,
+            );
+            allResults.push(
+              typeof singleResult === 'number' && Number.isFinite(singleResult)
+                ? singleResult
+                : null,
+            );
+          } catch (singleErr) {
+            if (isAnkiDuplicateError(singleErr)) {
+              allResults.push(null);
+            } else {
+              throw singleErr;
+            }
+          }
+        }
       }
     }
 

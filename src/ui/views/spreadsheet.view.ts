@@ -165,7 +165,7 @@ export class SpreadsheetView implements TabView {
     accordions.push(actionsAccordion.handle);
 
     const toolbar = doc.createElement('div');
-    toolbar.className = 'spreadsheet-toolbar';
+    toolbar.className = 'spreadsheet-actions-row';
 
     const sanitizeBtn = doc.createElement('button');
     sanitizeBtn.id = 'btn-sanitize';
@@ -192,30 +192,40 @@ export class SpreadsheetView implements TabView {
     });
     accordions.push(importAccordion.handle);
 
-    const importLabel = doc.createElement('label');
-    importLabel.className = 'field-label';
-    importLabel.textContent = 'Import (.csv, .tsv, .xlsx, .xls)';
+    const filePickerRow = doc.createElement('div');
+    filePickerRow.className = 'file-picker-row';
 
     const importInput = doc.createElement('input');
     importInput.id = 'input-import-file';
     importInput.type = 'file';
     importInput.accept = '.csv,.tsv,.xlsx,.xls';
-    importInput.className = 'text-input';
-    importLabel.appendChild(importInput);
+    importInput.className = 'file-input-visually-hidden';
+    importInput.setAttribute('aria-describedby', 'import-file-exts');
+
+    const filePickerLabel = doc.createElement('label');
+    filePickerLabel.htmlFor = 'input-import-file';
+    filePickerLabel.className = 'btn-secondary btn-sm file-picker-btn';
+    filePickerLabel.textContent = 'Choose File';
+
+    const extsSpan = doc.createElement('span');
+    extsSpan.id = 'import-file-exts';
+    extsSpan.className = 'file-picker-exts caption-text';
+    extsSpan.textContent = '.csv, .tsv, .xlsx, .xls';
+
+    filePickerRow.appendChild(importInput);
+    filePickerRow.appendChild(filePickerLabel);
+    filePickerRow.appendChild(extsSpan);
 
     const templateNotice = doc.createElement('div');
     templateNotice.className = 'caption-text';
-    const templatePrefix = doc.createElement('span');
-    templatePrefix.textContent = 'Template: ';
     const downloadTemplateBtn = doc.createElement('button');
     downloadTemplateBtn.id = 'btn-download-template';
     downloadTemplateBtn.type = 'button';
-    downloadTemplateBtn.className = 'btn-secondary btn-sm';
-    downloadTemplateBtn.textContent = 'Download base format (.csv)';
-    templateNotice.appendChild(templatePrefix);
+    downloadTemplateBtn.className = 'inline-action-btn template-download-link';
+    downloadTemplateBtn.textContent = 'Download template (.csv)';
     templateNotice.appendChild(downloadTemplateBtn);
 
-    importAccordion.panel.appendChild(importLabel);
+    importAccordion.panel.appendChild(filePickerRow);
     importAccordion.panel.appendChild(templateNotice);
 
     // 3. Bulk Tagging accordion
@@ -312,7 +322,7 @@ export class SpreadsheetView implements TabView {
     accordions.push(entriesAccordion.handle);
 
     const tableHeaderRow = doc.createElement('div');
-    tableHeaderRow.className = 'btn-group-row';
+    tableHeaderRow.className = 'spreadsheet-meta-row';
 
     const summaryEl = doc.createElement('p');
     summaryEl.id = 'spreadsheet-summary';

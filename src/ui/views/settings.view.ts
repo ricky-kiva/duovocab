@@ -270,7 +270,7 @@ export class SettingsView implements TabView {
     const btnDisconnectGoogle = doc.createElement('button');
     btnDisconnectGoogle.id = 'btn-disconnect-google';
     btnDisconnectGoogle.type = 'button';
-    btnDisconnectGoogle.className = 'btn-danger';
+    btnDisconnectGoogle.className = 'btn-danger btn-title-case';
     btnDisconnectGoogle.textContent = 'Disconnect Google Sheets';
     setElementVisible(btnDisconnectGoogle, false);
     accountActions.appendChild(btnDisconnectGoogle);
@@ -279,8 +279,8 @@ export class SettingsView implements TabView {
     const btnDisconnectAnki = doc.createElement('button');
     btnDisconnectAnki.id = 'btn-disconnect-anki';
     btnDisconnectAnki.type = 'button';
-    btnDisconnectAnki.className = 'btn-danger';
-    btnDisconnectAnki.textContent = 'Disconnect AnkiConnect';
+    btnDisconnectAnki.className = 'btn-danger btn-title-case';
+    btnDisconnectAnki.textContent = 'Disconnect Anki';
     setElementVisible(btnDisconnectAnki, false);
     accountActions.appendChild(btnDisconnectAnki);
     this.btnDisconnectAnkiEl = btnDisconnectAnki;

@@ -201,6 +201,9 @@ describe('fetchCourseLexemesDirect', () => {
 
     const fetchMock = vi
       .fn<typeof fetch>()
+      // progressedSkills lookup (best-effort)
+      .mockResolvedValueOnce(jsonResponse({}))
+      // Page 0
       .mockResolvedValueOnce(
         jsonResponse({
           learnedLexemes: page0Items,
@@ -226,21 +229,33 @@ describe('fetchCourseLexemesDirect', () => {
       random,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      1,
-      'https://www.duolingo.com/2017-06-30/users/user-1/courses/en/ko/learned-lexemes?limit=50&startIndex=0&sortBy=ALPHABETICAL',
-      expect.objectContaining({ credentials: 'include', signal: expect.any(AbortSignal) }),
-    );
+    expect(fetchMock).toHaveBeenCalledTimes(4); // 1 progressedSkills GET + 3 learned-lexemes POST pages
     expect(fetchMock).toHaveBeenNthCalledWith(
       2,
-      'https://www.duolingo.com/2017-06-30/users/user-1/courses/en/ko/learned-lexemes?limit=50&startIndex=50&sortBy=ALPHABETICAL',
-      expect.objectContaining({ credentials: 'include', signal: expect.any(AbortSignal) }),
+      'https://www.duolingo.com/2017-06-30/users/user-1/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        signal: expect.any(AbortSignal),
+      }),
     );
     expect(fetchMock).toHaveBeenNthCalledWith(
       3,
-      'https://www.duolingo.com/2017-06-30/users/user-1/courses/en/ko/learned-lexemes?limit=50&startIndex=100&sortBy=ALPHABETICAL',
-      expect.objectContaining({ credentials: 'include', signal: expect.any(AbortSignal) }),
+      'https://www.duolingo.com/2017-06-30/users/user-1/courses/ko/en/learned-lexemes?limit=50&startIndex=50&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      'https://www.duolingo.com/2017-06-30/users/user-1/courses/ko/en/learned-lexemes?limit=50&startIndex=100&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        signal: expect.any(AbortSignal),
+      }),
     );
 
     expect(sleepCalls).toHaveLength(2);
@@ -270,6 +285,7 @@ describe('fetchCourseLexemesDirect', () => {
 
     const fetchMock = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
       // Attempt 0: 429 with numeric Retry-After: 2 (2000ms)
       .mockResolvedValueOnce(jsonResponse({ error: 'rate limited' }, 429, { 'Retry-After': '2' }))
       // Attempt 1: 503 without Retry-After -> exponential backoff base * 2^1 = 2000ms
@@ -320,7 +336,7 @@ describe('fetchCourseLexemesDirect', () => {
       }),
     ).rejects.toThrow(/429/);
 
-    expect(fetchMock).toHaveBeenCalledTimes(4); // initial + 3 retries
+    expect(fetchMock).toHaveBeenCalledTimes(5); // 1 skills lookup + initial + 3 retries
     expect(sleepCalls).toEqual([500, 1000, 2000]);
   });
 
@@ -335,7 +351,7 @@ describe('fetchCourseLexemesDirect', () => {
       }),
     ).rejects.toBeInstanceOf(DuolingoAuthError);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2); // 1 skills lookup + 1 auth failure (no retry)
     expect(sleep).not.toHaveBeenCalled();
   });
 
@@ -354,6 +370,272 @@ describe('fetchCourseLexemesDirect', () => {
         timeoutMs: 15,
       }),
     ).rejects.toThrow(/timed out|abort/i);
+  });
+
+  it('posts progressedSkills to /courses/{learningLanguage}/{fromLanguage}/learned-lexemes?sortBy=LEARNED_DATE with Authorization Bearer', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourse: {
+            fromLanguage: 'en',
+            learningLanguage: 'ko',
+            pathSectioned: [
+              {
+                units: [
+                  {
+                    levels: [
+                      {
+                        finishedLevels: 1,
+                        finishedSessions: 4,
+                        pathLevelClientData: { skillId: '4f2884e0b049495c83ea7e7bf323e956' },
+                      },
+                      {
+                        finishedLevels: 0,
+                        finishedSessions: 0,
+                        pathLevelClientData: { skillId: 'unstarted-skill' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+            skills: [
+              {
+                id: '21d6d8c048f14417afadf85a71d6d679',
+                finishedLevels: 1,
+                finishedLessons: 4,
+              },
+              {
+                id: '4f2884e0b049495c83ea7e7bf323e956',
+                finishedLevels: 1,
+                finishedSessions: 4,
+              },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [
+            { text: '하얀색', translations: ['white'], audioURL: 'https://cdn.example/a', isNew: false },
+            {
+              text: '크다',
+              translations: ['big', 'is big', 'large'],
+              audioURL: 'https://cdn.example/b',
+              isNew: false,
+            },
+          ],
+          pagination: {
+            totalLexemes: 2,
+            requestedPageSize: 50,
+            pageSize: 2,
+            previousStartIndex: null,
+            nextStartIndex: null,
+          },
+        }),
+      );
+
+    const lexemes = await fetchCourseLexemesDirect('1299751520', 'en', 'ko', {
+      fetchFn: fetchMock,
+      jwtToken: jwt,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://www.duolingo.com/2017-06-30/users/1299751520/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${jwt}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        }),
+        body: JSON.stringify({
+          lastTotalLexemeCount: 0,
+          progressedSkills: [
+            {
+              finishedLevels: 1,
+              finishedSessions: 4,
+              skillId: { id: '4f2884e0b049495c83ea7e7bf323e956' },
+            },
+            {
+              finishedLevels: 1,
+              finishedSessions: 4,
+              skillId: { id: '21d6d8c048f14417afadf85a71d6d679' },
+            },
+          ],
+        }),
+      }),
+    );
+    expect(lexemes).toEqual([
+      {
+        word: '하얀색',
+        translation: 'white',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+      {
+        word: '크다',
+        translation: 'big, is big, large',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+    ]);
+  });
+
+  it('parses real Duolingo pathSectioned level with state: "passed", crownLevelIndex: 0, finishedSessions: 4 (no finishedLevels field)', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [{ id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' }],
+          currentCourse: {
+            pathSectioned: [
+              {
+                index: 0,
+                units: [
+                  {
+                    unitIndex: 0,
+                    levels: [
+                      {
+                        id: 'c3b0e6863e347703895bef197ab70f5b',
+                        state: 'passed',
+                        finishedSessions: 4,
+                        pathLevelMetadata: {
+                          skillId: '4f2884e0b049495c83ea7e7bf323e956',
+                          crownLevelIndex: 0,
+                          nodeState: 'passed',
+                        },
+                        pathLevelClientData: {
+                          skillId: '4f2884e0b049495c83ea7e7bf323e956',
+                          crownLevelIndex: 0,
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '하얀색', translations: ['white'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      );
+
+    const lexemes = await fetchCourseLexemesDirect('1299751520', 'en', 'ko', {
+      fetchFn: fetchMock,
+      jwtToken: jwt,
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://www.duolingo.com/2017-06-30/users/1299751520/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          lastTotalLexemeCount: 0,
+          progressedSkills: [
+            {
+              finishedLevels: 1,
+              finishedSessions: 4,
+              skillId: { id: '4f2884e0b049495c83ea7e7bf323e956' },
+            },
+          ],
+        }),
+      }),
+    );
+    expect(lexemes).toEqual([
+      { word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' },
+    ]);
+  });
+
+  it('falls back to GET when POST learned-lexemes returns HTTP 405', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ error: 'Method Not Allowed' }, 405))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '감사합니다', translations: ['thank you'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      );
+
+    const lexemes = await fetchCourseLexemesDirect('user-1', 'en', 'ko', {
+      fetchFn: fetchMock,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      'https://www.duolingo.com/2017-06-30/users/user-1/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=ALPHABETICAL',
+      expect.objectContaining({
+        credentials: 'include',
+      }),
+    );
+    expect((fetchMock.mock.calls[2]?.[1] as RequestInit | undefined)?.method).toBeUndefined();
+    expect(lexemes).toEqual([
+      {
+        word: '감사합니다',
+        translation: 'thank you',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+    ]);
+  });
+
+  it('does not fall back to GET (which returns 404 No static resource) when POST returns HTTP 200 with empty learnedLexemes', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [],
+          pagination: { totalLexemes: 0, nextStartIndex: null },
+        }),
+      );
+
+    const lexemes = await fetchCourseLexemesDirect('user-1', 'en', 'de', {
+      fetchFn: fetchMock,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(lexemes).toEqual([]);
+  });
+
+  it('supports vocab array alias in learned-lexemes response payload', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          vocab: [{ lexemeId: 'v-1', word: '친구', translation: 'friend' }],
+        }),
+      );
+
+    const lexemes = await fetchCourseLexemesDirect('user-1', 'en', 'ko', {
+      fetchFn: fetchMock,
+    });
+
+    expect(lexemes).toEqual([
+      {
+        lexemeId: 'v-1',
+        word: '친구',
+        translation: 'friend',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+    ]);
   });
 });
 
@@ -436,7 +718,10 @@ describe('DefaultDuolingoRepository', () => {
 
   it('returns { ok: false, authenticated: false } when lexemes fetch returns 401', async () => {
     const jwt = createFakeJwt({ sub: '777' });
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ error: 'expired' }, 401));
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ error: 'expired' }, 401));
 
     const repo = new DefaultDuolingoRepository({
       fetchFn: fetchMock,
@@ -497,9 +782,14 @@ describe('DefaultDuolingoRepository', () => {
     }
   });
 
-  it('falls back to scrapePracticeHubDom when on /practice-hub/words and API schema fails', async () => {
+  it('falls back to scrapePracticeHubDom when on /practice-hub/words and API schema fails for matching course', async () => {
     const jwt = createFakeJwt({ sub: '888' });
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ unexpected: 'shape' }, 200));
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ currentCourse: { fromLanguage: 'en', learningLanguage: 'ko' } }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ unexpected: 'shape' }, 200));
     document.body.innerHTML = `
       <main>
         <div data-test="word-item">
@@ -528,7 +818,12 @@ describe('DefaultDuolingoRepository', () => {
 
   it('falls back to open /practice-hub/words tab via tabsApi when cookie API fails outside words page, prioritizing words tab', async () => {
     const jwt = createFakeJwt({ sub: '888' });
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ unexpected: 'shape' }, 200));
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ currentCourse: { fromLanguage: 'en', learningLanguage: 'ko' } }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ unexpected: 'shape' }, 200));
     const sendOrder: number[] = [];
     const tabsSendMessage = vi.fn(async (tabId: number) => {
       sendOrder.push(tabId);
@@ -599,6 +894,117 @@ describe('DefaultDuolingoRepository', () => {
     });
     expect(tabsSendMessage).toHaveBeenCalledTimes(2);
   });
+
+  it('fetches learned lexemes directly from any browser tab when jwt_token cookie exists and no Duolingo tab is open', async () => {
+    const jwt = createFakeJwt({ sub: '888' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '고양이', translations: ['cat'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      );
+
+    const repo = new DefaultDuolingoRepository({
+      fetchFn: fetchMock,
+      locationHref: 'chrome-extension://id/popup.html',
+      cookiesApi: {
+        get: vi.fn().mockResolvedValue({ value: jwt }),
+      },
+      tabsApi: {
+        query: vi.fn().mockResolvedValue([]),
+        sendMessage: vi.fn(),
+      },
+    });
+
+    const result = await repo.fetchLearnedLexemes('en', 'ko');
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://www.duolingo.com/2017-06-30/users/888/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        headers: expect.objectContaining({
+          Authorization: `Bearer ${jwt}`,
+          'Content-Type': 'application/json',
+        }),
+      }),
+    );
+    expect(result).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '고양이', translation: 'cat', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+  });
+
+  it('falls back to /practice-hub/words DOM when API returns HTTP 200 with empty learnedLexemes for matching course', async () => {
+    const jwt = createFakeJwt({ sub: '888' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({ currentCourse: { fromLanguage: 'en', learningLanguage: 'ko' } }),
+      )
+      .mockResolvedValue(
+        jsonResponse({
+          learnedLexemes: [],
+          pagination: { totalLexemes: 0, nextStartIndex: null },
+        }),
+      );
+    document.body.innerHTML = `
+      <ul>
+        <li class="_2g-qq">
+          <div class="m2Q7T">
+            <div class="AeY9P">
+              <span class="_3KG7r _1fdKO" dir="ltr"><button type="button"></button></span>
+              <div><h3>하얀색</h3><p>white</p></div>
+            </div>
+          </div>
+        </li>
+      </ul>
+    `;
+
+    const repo = new DefaultDuolingoRepository({
+      fetchFn: fetchMock,
+      doc: document,
+      locationHref: 'https://www.duolingo.com/practice-hub/words',
+      cookiesApi: {
+        get: vi.fn().mockResolvedValue({ value: jwt }),
+      },
+    });
+
+    const result = await repo.fetchLearnedLexemes('en', 'ko');
+    expect(result).toEqual({
+      ok: true,
+      source: 'dom',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+  });
+
+  it('does not silently return empty DOM success when API returns HTTP 404 on /practice-hub/words with no matching DOM nodes', async () => {
+    const jwt = createFakeJwt({ sub: '888' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404));
+    document.body.innerHTML = `<main><div class="react-empty-shell"></div></main>`;
+
+    const repo = new DefaultDuolingoRepository({
+      fetchFn: fetchMock,
+      doc: document,
+      locationHref: 'https://www.duolingo.com/practice-hub/words',
+      cookiesApi: {
+        get: vi.fn().mockResolvedValue({ value: jwt }),
+      },
+    });
+
+    const result = await repo.fetchLearnedLexemes('en', 'ko');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.authenticated).toBe(true);
+      expect(result.error).toContain('HTTP 404');
+    }
+  });
 });
 
 describe('duolingo.content.ts bridge', () => {
@@ -646,9 +1052,17 @@ describe('duolingo.content.ts bridge', () => {
     });
   });
 
-  it('handles DUOVOCAB_FETCH_LEXEMES with DOM fallback on /practice-hub/words when API schema fails', async () => {
+  it('handles DUOVOCAB_FETCH_LEXEMES with DOM fallback on /practice-hub/words when API schema fails for matching course', async () => {
     const jwt = createFakeJwt({ sub: '321' });
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ brokenSchema: true }, 200));
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [{ id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' }],
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ brokenSchema: true }, 200));
     document.body.innerHTML = `
       <main>
         <div data-test="word-item">
@@ -672,6 +1086,409 @@ describe('duolingo.content.ts bridge', () => {
       ok: true,
       source: 'dom',
       lexemes: [{ word: '빵', translation: 'bread', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+  });
+
+  it('uses an open duolingo.com tab content script first for same-origin POST, forwarding auth for HttpOnly cookies', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi.fn<typeof fetch>();
+    const tabsSendMessage = vi.fn().mockResolvedValue({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+
+    const repo = new DefaultDuolingoRepository({
+      fetchFn: fetchMock,
+      locationHref: 'chrome-extension://id/popup.html',
+      cookiesApi: {
+        get: vi.fn().mockResolvedValue({ value: jwt }),
+      },
+      tabsApi: {
+        query: vi.fn().mockResolvedValue([{ id: 42, url: 'https://www.duolingo.com/learn' }]),
+        sendMessage: tabsSendMessage,
+      },
+    });
+
+    const result = await repo.fetchLearnedLexemes('en', 'ko');
+    expect(result).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+    expect(tabsSendMessage).toHaveBeenCalledWith(42, {
+      type: 'DUOVOCAB_FETCH_LEXEMES',
+      fromLanguage: 'en',
+      learningLanguage: 'ko',
+      userId: '1299751520',
+      jwtToken: jwt,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('handles DUOVOCAB_FETCH_LEXEMES with forwarded userId/jwtToken when document.cookie lacks HttpOnly jwt_token', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '하얀색', translations: ['white'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      );
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        doc: document,
+        pathname: '/learn',
+      },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+  });
+
+  it('automatically switches active Duolingo course via PATCH, fetches target words, and restores original course in finally', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Initial context: German is active, Korean is enrolled
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_DE_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+          currentCourse: {
+            pathSectioned: [
+              {
+                units: [
+                  {
+                    levels: [
+                      {
+                        state: 'passed',
+                        finishedSessions: 4,
+                        pathLevelMetadata: { skillId: 'de-skill', crownLevelIndex: 0 },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      // 2. PATCH switch to DUOLINGO_KO_EN
+      .mockResolvedValueOnce(jsonResponse({ currentCourseId: 'DUOLINGO_KO_EN' }))
+      // 3. Re-fetch context: Korean is now active with progressed skill
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+          currentCourse: {
+            pathSectioned: [
+              {
+                units: [
+                  {
+                    levels: [
+                      {
+                        state: 'passed',
+                        finishedSessions: 4,
+                        pathLevelMetadata: { skillId: 'ko-skill-1', crownLevelIndex: 0 },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      // 4. POST Korean learned-lexemes
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '하얀색', translations: ['white'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      )
+      // 5. PATCH restore DUOLINGO_DE_EN
+      .mockResolvedValueOnce(jsonResponse({ currentCourseId: 'DUOLINGO_DE_EN' }));
+
+    // Put German text in DOM to ensure DOM is NEVER scraped during auto-switch
+    document.body.innerHTML = `<main><ul><li class="_2g-qq"><div><h3>Hund</h3><p>dog</p></div></li></ul></main>`;
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        sleep: async () => {},
+        doc: document,
+        pathname: '/practice-hub/words',
+      },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://www.duolingo.com/2017-06-30/users/1299751520',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ currentCourseId: 'DUOLINGO_KO_EN' }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      'https://www.duolingo.com/2017-06-30/users/1299751520/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          lastTotalLexemeCount: 0,
+          progressedSkills: [
+            { finishedLevels: 1, finishedSessions: 4, skillId: { id: 'ko-skill-1' } },
+          ],
+        }),
+      }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      5,
+      'https://www.duolingo.com/2017-06-30/users/1299751520',
+      expect.objectContaining({
+        method: 'PATCH',
+        body: JSON.stringify({ currentCourseId: 'DUOLINGO_DE_EN' }),
+      }),
+    );
+  });
+
+  it('always restores original course in finally and surfaces loud warning if restore fails after retries', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. Initial context: German active
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_DE_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+        }),
+      )
+      // 2. PATCH switch to Korean succeeds
+      .mockResolvedValueOnce(jsonResponse({ currentCourseId: 'DUOLINGO_KO_EN' }))
+      // 3. Switched context: Korean active
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [
+            { id: 'DUOLINGO_DE_EN', fromLanguage: 'en', learningLanguage: 'de' },
+            { id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+        }),
+      )
+      // 4. POST Korean succeeds
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '물', translations: ['water'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      )
+      // 5-7. Restore PATCH fails on initial + 2 retries
+      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500))
+      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500))
+      .mockResolvedValueOnce(jsonResponse({ error: 'boom' }, 500));
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        sleep: async () => {},
+        doc: document,
+        pathname: '/learn',
+      },
+    );
+
+    expect('ok' in response && response.ok).toBe(true);
+    if ('ok' in response && response.ok) {
+      expect(response.lexemes).toEqual([
+        { word: '물', translation: 'water', fromLanguage: 'en', learningLanguage: 'ko' },
+      ]);
+      expect(response.warning).toMatch(/restore/i);
+      expect(response.warning).toContain('en->de');
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+  });
+
+  it('does NOT scrape Korean words from /practice-hub/words DOM when requested course is German (en->de)', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // currentCourse is Korean (en->ko), NOT German (en->de)!
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourse: {
+            fromLanguage: 'en',
+            learningLanguage: 'ko',
+            pathSectioned: [
+              {
+                units: [
+                  {
+                    levels: [
+                      {
+                        finishedLevels: 1,
+                        finishedSessions: 4,
+                        pathLevelMetadata: { skillId: 'korean-skill-1' },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      // POST /courses/de/en/learned-lexemes returns empty (no dead GET 404 fallback)
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [],
+          pagination: { totalLexemes: 0, nextStartIndex: null },
+        }),
+      );
+
+    document.body.innerHTML = `
+      <main>
+        <ul>
+          <li class="_2g-qq"><div><h3>하얀색</h3><p>white</p></div></li>
+        </ul>
+      </main>
+    `;
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'de',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        doc: document,
+        pathname: '/practice-hub/words',
+      },
+    );
+
+    expect('ok' in response && response.ok).toBe(false);
+    if ('ok' in response && !response.ok) {
+      expect(response.authenticated).toBe(true);
+      expect(response.error).toContain('en->de');
+      expect(response.error).toContain('en->ko');
+    }
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('?fields=id,currentCourseId,courses,currentCourse'),
+      expect.anything(),
+    );
+  });
+
+  it('fails closed and does NOT scrape /practice-hub/words DOM when currentCourse cannot be determined', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // user context fails with HTTP 500 -> currentCoursePair is null
+      .mockResolvedValueOnce(jsonResponse({ error: 'server error' }, 500))
+      // lexemes POST returns empty (no dead GET 404 fallback)
+      .mockResolvedValueOnce(jsonResponse({ learnedLexemes: [], pagination: { nextStartIndex: null } }));
+
+    document.body.innerHTML = `
+      <main>
+        <ul>
+          <li class="_2g-qq"><div><h3>하얀색</h3><p>white</p></div></li>
+        </ul>
+      </main>
+    `;
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'de',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        doc: document,
+        pathname: '/practice-hub/words',
+      },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [],
+    });
+  });
+
+  it('returns API error instead of empty DOM success when API returns HTTP 404 and /practice-hub/words DOM yields 0 words', async () => {
+    const jwt = createFakeJwt({ sub: '321' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ error: 'not found' }, 404));
+    document.body.innerHTML = `<main><div class="loading-or-changed-dom"></div></main>`;
+
+    const response = await handleDuolingoContentMessage(
+      { type: 'DUOVOCAB_FETCH_LEXEMES', fromLanguage: 'en', learningLanguage: 'ko' },
+      {
+        cookieHeader: `jwt_token=${jwt}`,
+        fetchFn: fetchMock,
+        doc: document,
+        pathname: '/practice-hub/words',
+      },
+    );
+
+    expect(response).toEqual({
+      ok: false,
+      authenticated: true,
+      error: 'Duolingo lexemes request failed with HTTP 404.',
     });
   });
 });
