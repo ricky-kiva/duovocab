@@ -960,13 +960,6 @@ export async function fetchCourseLexemesWithContext(
       throw new Error('Unexpected Duolingo learned-lexemes response schema.');
     }
 
-    if (rawList.length === 0 && page === 0 && method === 'POST' && !triedGetFallback) {
-      method = 'GET';
-      triedGetFallback = true;
-      page -= 1;
-      continue;
-    }
-
     for (const rawItem of rawList) {
       const mapped = mapRawLexemes(rawItem, fromLanguage, learningLanguage);
       for (const item of mapped) {

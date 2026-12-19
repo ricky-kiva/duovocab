@@ -594,7 +594,7 @@ describe('fetchCourseLexemesDirect', () => {
     ]);
   });
 
-  it('falls back to GET when POST returns HTTP 200 with empty learnedLexemes on page 0', async () => {
+  it('does not fall back to GET (which returns 404 No static resource) when POST returns HTTP 200 with empty learnedLexemes', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({}))
@@ -603,27 +603,14 @@ describe('fetchCourseLexemesDirect', () => {
           learnedLexemes: [],
           pagination: { totalLexemes: 0, nextStartIndex: null },
         }),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse({
-          learnedLexemes: [{ text: '물', translations: ['water'] }],
-          pagination: { totalLexemes: 1, nextStartIndex: null },
-        }),
       );
 
-    const lexemes = await fetchCourseLexemesDirect('user-1', 'en', 'ko', {
+    const lexemes = await fetchCourseLexemesDirect('user-1', 'en', 'de', {
       fetchFn: fetchMock,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(lexemes).toEqual([
-      {
-        word: '물',
-        translation: 'water',
-        fromLanguage: 'en',
-        learningLanguage: 'ko',
-      },
-    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(lexemes).toEqual([]);
   });
 
   it('supports vocab array alias in learned-lexemes response payload', async () => {
@@ -1202,14 +1189,7 @@ describe('duolingo.content.ts bridge', () => {
           },
         }),
       )
-      // POST /courses/de/en/learned-lexemes returns empty
-      .mockResolvedValueOnce(
-        jsonResponse({
-          learnedLexemes: [],
-          pagination: { totalLexemes: 0, nextStartIndex: null },
-        }),
-      )
-      // GET fallback /courses/de/en/learned-lexemes returns empty
+      // POST /courses/de/en/learned-lexemes returns empty (no dead GET 404 fallback)
       .mockResolvedValueOnce(
         jsonResponse({
           learnedLexemes: [],
@@ -1260,8 +1240,7 @@ describe('duolingo.content.ts bridge', () => {
       .fn<typeof fetch>()
       // user context fails with HTTP 500 -> currentCoursePair is null
       .mockResolvedValueOnce(jsonResponse({ error: 'server error' }, 500))
-      // lexemes API returns empty
-      .mockResolvedValueOnce(jsonResponse({ learnedLexemes: [], pagination: { nextStartIndex: null } }))
+      // lexemes POST returns empty (no dead GET 404 fallback)
       .mockResolvedValueOnce(jsonResponse({ learnedLexemes: [], pagination: { nextStartIndex: null } }));
 
     document.body.innerHTML = `
