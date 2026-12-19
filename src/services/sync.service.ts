@@ -1,6 +1,7 @@
 import type { AppSettings, ConnectionState } from '../models/settings';
 import type { CourseSyncCache, SyncDiff, SyncResult } from '../models/sync';
 import {
+  buildLanguageDeckTitle,
   computeEntryContentHash,
   deduplicateLexemes,
   deduplicateOrderedTags,
@@ -12,6 +13,8 @@ import {
 } from '../models/vocab';
 import {
   AnkiConnectError,
+  escapeAnkiQueryValue,
+  loadExistingDeckWordsMap,
   type AnkiNoteInput,
   type AnkiRepository,
 } from '../repositories/anki.repo';
@@ -26,7 +29,10 @@ import {
   ANKI_MODEL_NAME,
   buildAnkiCardContent,
 } from './anki-card.service';
-import { formatVocabRomanization } from './romanize.service';
+import {
+  formatVocabRomanization,
+  shouldIncludeRomanizationColumn,
+} from './romanize.service';
 import { parseSpreadsheetRows, toSheetRows } from './spreadsheet.service';
 
 const LOGGED_OUT_SYNC_WARNING =
@@ -70,10 +76,6 @@ function createVocabEntry(params: {
       tags,
     }),
   };
-}
-
-function escapeAnkiQueryValue(value: string): string {
-  return value.replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function isAnkiNoteNotFoundError(err: unknown): boolean {
@@ -369,6 +371,21 @@ export class SyncService {
           });
         }
 
+        if (
+          this.deps.sheetsRepo.deleteUnusedDefaultSheet1 &&
+          (!connections.googleSpreadsheetId || !cache.lastSyncedAt)
+        ) {
+          try {
+            await this.deps.sheetsRepo.deleteUnusedDefaultSheet1(
+              accessToken,
+              sheetMeta.spreadsheetId,
+            );
+          } catch (cleanupErr) {
+            const msg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+            warnings.push(`Could not remove unused default Sheet1: ${msg}`);
+          }
+        }
+
         const { rows } = await this.deps.sheetsRepo.readAllRows(
           accessToken,
           sheetMeta.spreadsheetId,
@@ -416,6 +433,10 @@ export class SyncService {
       });
 
     let sheetSynced = false;
+    const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+      learningLanguage,
+      settings.disableRomanization,
+    );
     if (connections.googleSheetsConnected && sheetMeta && sheetEntriesToWrite !== null) {
       const accessToken = connections.googleAccessToken ?? '';
       try {
@@ -423,7 +444,7 @@ export class SyncService {
           accessToken,
           sheetMeta,
           toSheetRows(sheetEntriesToWrite),
-          { includeRomanizationColumn: !settings.disableRomanization },
+          { includeRomanizationColumn },
         );
         sheetSynced = true;
       } catch (err) {
@@ -444,7 +465,7 @@ export class SyncService {
 
     if (connections.ankiConnectConnected) {
       const baseUrl = connections.ankiConnectUrl;
-      const deckName = settings.ankiDeckTitle.trim() || 'Duovocab';
+      const deckName = buildLanguageDeckTitle(settings.ankiDeckTitle, learningLanguage);
 
       await this.deps.ankiRepo.ensureDeck(deckName, baseUrl);
       await this.deps.ankiRepo.ensureBasicReversedModel(ANKI_CARD_CSS, baseUrl);
@@ -503,98 +524,119 @@ export class SyncService {
       }
 
       if (entriesToAdd.length > 0) {
-        const cardsToAdd = entriesToAdd.map((entry) => buildAnkiCardContent(entry));
-        const noteInputs: AnkiNoteInput[] = cardsToAdd.map((card) => ({
+        // Pre-insert dedup strictly scoped to the target deck so repeated syncs
+        // never create duplicates or fail on duplicate-note errors even without cache.
+        const existingDeckWords = await loadExistingDeckWordsMap(
+          this.deps.ankiRepo,
           deckName,
-          modelName: ANKI_MODEL_NAME,
-          fields: {
-            Front: card.front,
-            Back: card.back,
-          },
-          tags: card.tags,
-        }));
-
-        const addedIds = await this.deps.ankiRepo.addNotes(noteInputs, baseUrl);
-        const escapedDeck = escapeAnkiQueryValue(deckName);
-
-        for (let i = 0; i < entriesToAdd.length; i++) {
-          const entry = entriesToAdd[i]!;
-          const card = cardsToAdd[i]!;
-          const createdId = addedIds[i] ?? null;
-
-          if (typeof createdId === 'number' && Number.isFinite(createdId)) {
-            nextNoteIds[entry.id] = createdId;
+          baseUrl,
+        );
+        const filteredEntriesToAdd: VocabEntry[] = [];
+        for (const entry of entriesToAdd) {
+          const existingInfo = existingDeckWords.get(entry.id);
+          if (existingInfo) {
+            nextNoteIds[entry.id] = existingInfo.noteId;
             nextHashes[entry.id] = entry.contentHash;
-            addedCount += 1;
+            duplicateUnchangedCount += 1;
             continue;
           }
+          filteredEntriesToAdd.push(entry);
+        }
 
-          // Duplicate recovery: locate pre-existing note in Anki and skip or update idempotently
-          const escapedFront = escapeAnkiQueryValue(card.front);
-          let foundIds = await this.deps.ankiRepo.findNotes(
-            `deck:"${escapedDeck}" Front:"${escapedFront}"`,
-            baseUrl,
-          );
-          if (foundIds.length === 0) {
-            foundIds = await this.deps.ankiRepo.findNotes(
-              `Front:"${escapedFront}"`,
+        if (filteredEntriesToAdd.length > 0) {
+          const cardsToAdd = filteredEntriesToAdd.map((entry) => buildAnkiCardContent(entry));
+          const noteInputs: AnkiNoteInput[] = cardsToAdd.map((card) => ({
+            deckName,
+            modelName: ANKI_MODEL_NAME,
+            fields: {
+              Front: card.front,
+              Back: card.back,
+            },
+            tags: card.tags,
+          }));
+
+          const addedIds = await this.deps.ankiRepo.addNotes(noteInputs, baseUrl);
+          const escapedDeck = escapeAnkiQueryValue(deckName);
+
+          for (let i = 0; i < filteredEntriesToAdd.length; i++) {
+            const entry = filteredEntriesToAdd[i]!;
+            const card = cardsToAdd[i]!;
+            const createdId = addedIds[i] ?? null;
+
+            if (typeof createdId === 'number' && Number.isFinite(createdId)) {
+              nextNoteIds[entry.id] = createdId;
+              nextHashes[entry.id] = entry.contentHash;
+              addedCount += 1;
+              continue;
+            }
+
+            // Duplicate recovery: locate pre-existing note in Anki and skip or update idempotently
+            const escapedFront = escapeAnkiQueryValue(card.front);
+            let foundIds = await this.deps.ankiRepo.findNotes(
+              `deck:"${escapedDeck}" Front:"${escapedFront}"`,
               baseUrl,
             );
-          }
-          if (foundIds.length === 0 && card.front !== entry.word) {
-            const escapedWord = escapeAnkiQueryValue(entry.word);
-            foundIds = await this.deps.ankiRepo.findNotes(
-              `deck:"${escapedDeck}" Front:"${escapedWord}"`,
-              baseUrl,
-            );
-          }
+            if (foundIds.length === 0) {
+              foundIds = await this.deps.ankiRepo.findNotes(
+                `Front:"${escapedFront}"`,
+                baseUrl,
+              );
+            }
+            if (foundIds.length === 0 && card.front !== entry.word) {
+              const escapedWord = escapeAnkiQueryValue(entry.word);
+              foundIds = await this.deps.ankiRepo.findNotes(
+                `deck:"${escapedDeck}" Front:"${escapedWord}"`,
+                baseUrl,
+              );
+            }
 
-          const existingId = foundIds[0];
-          if (existingId !== undefined) {
-            const infoList = await this.deps.ankiRepo.notesInfo([existingId], baseUrl);
-            const existingInfo = infoList.find((info) => info.noteId === existingId);
+            const existingId = foundIds[0];
+            if (existingId !== undefined) {
+              const infoList = await this.deps.ankiRepo.notesInfo([existingId], baseUrl);
+              const existingInfo = infoList.find((info) => info.noteId === existingId);
 
-            if (existingInfo) {
-              const fieldsMatch =
-                existingInfo.fields.Front?.value === card.front &&
-                existingInfo.fields.Back?.value === card.back;
-              const existingTags = new Set(existingInfo.tags);
-              const tagsMatch =
-                existingTags.size === card.tags.length &&
-                card.tags.every((tag) => existingTags.has(tag));
+              if (existingInfo) {
+                const fieldsMatch =
+                  existingInfo.fields.Front?.value === card.front &&
+                  existingInfo.fields.Back?.value === card.back;
+                const existingTags = new Set(existingInfo.tags);
+                const tagsMatch =
+                  existingTags.size === card.tags.length &&
+                  card.tags.every((tag) => existingTags.has(tag));
 
-              if (fieldsMatch && tagsMatch) {
-                nextNoteIds[entry.id] = existingId;
-                nextHashes[entry.id] = entry.contentHash;
-                duplicateUnchangedCount += 1;
-                continue;
-              }
-              if (!fieldsMatch) {
+                if (fieldsMatch && tagsMatch) {
+                  nextNoteIds[entry.id] = existingId;
+                  nextHashes[entry.id] = entry.contentHash;
+                  duplicateUnchangedCount += 1;
+                  continue;
+                }
+                if (!fieldsMatch) {
+                  await this.deps.ankiRepo.updateNoteFields(
+                    existingId,
+                    { Front: card.front, Back: card.back },
+                    baseUrl,
+                  );
+                }
+                if (!tagsMatch) {
+                  await this.deps.ankiRepo.updateNoteTags(existingId, card.tags, baseUrl);
+                }
+              } else {
                 await this.deps.ankiRepo.updateNoteFields(
                   existingId,
                   { Front: card.front, Back: card.back },
                   baseUrl,
                 );
-              }
-              if (!tagsMatch) {
                 await this.deps.ankiRepo.updateNoteTags(existingId, card.tags, baseUrl);
               }
-            } else {
-              await this.deps.ankiRepo.updateNoteFields(
-                existingId,
-                { Front: card.front, Back: card.back },
-                baseUrl,
-              );
-              await this.deps.ankiRepo.updateNoteTags(existingId, card.tags, baseUrl);
-            }
 
-            nextNoteIds[entry.id] = existingId;
-            nextHashes[entry.id] = entry.contentHash;
-            updatedCount += 1;
-          } else {
-            warnings.push(
-              `Could not locate pre-existing Anki note for duplicate entry "${entry.word}".`,
-            );
+              nextNoteIds[entry.id] = existingId;
+              nextHashes[entry.id] = entry.contentHash;
+              updatedCount += 1;
+            } else {
+              warnings.push(
+                `Could not locate pre-existing Anki note for duplicate entry "${entry.word}".`,
+              );
+            }
           }
         }
       }

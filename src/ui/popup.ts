@@ -21,6 +21,40 @@ interface ExtensionRuntimeGlobalShape {
   readonly chrome?: { readonly runtime?: RuntimeApiLike };
 }
 
+interface CourseAwareController {
+  refreshForCourse?(course: DuolingoCourse | null): Promise<void> | void;
+}
+
+interface CourseAwareView extends TabView {
+  readonly controller?: CourseAwareController;
+  getController?(): CourseAwareController;
+  refreshForCourse?(course?: DuolingoCourse | null): Promise<void> | void;
+  onCourseChanged?(course: DuolingoCourse | null): Promise<void> | void;
+}
+
+async function notifyViewCourseChanged(
+  view: TabView | null,
+  course: DuolingoCourse | null,
+): Promise<void> {
+  if (!view) {
+    return;
+  }
+  const aware = view as CourseAwareView;
+  if (typeof aware.onCourseChanged === 'function') {
+    await aware.onCourseChanged(course);
+    return;
+  }
+  if (typeof aware.refreshForCourse === 'function') {
+    await aware.refreshForCourse(course);
+    return;
+  }
+  const controller =
+    typeof aware.getController === 'function' ? aware.getController() : aware.controller;
+  if (controller && typeof controller.refreshForCourse === 'function') {
+    await controller.refreshForCourse(course);
+  }
+}
+
 export interface PopupShellHandle {
   readonly context: ControllerContext;
   switchTab(tab: TabId): void;
@@ -244,7 +278,13 @@ export async function initPopupShell(
   };
 
   const handleCourseChanged = async (course: DuolingoCourse | null): Promise<void> => {
+    if (destroyed) {
+      return;
+    }
     activeCourse = course;
+    if (activeTab !== 'home') {
+      await notifyViewCourseChanged(mountedView, course);
+    }
     if (overrides.onCourseChanged) {
       await overrides.onCourseChanged(course);
     }

@@ -96,11 +96,38 @@ function isHangulSyllableCode(code: number): boolean {
   return code >= HANGUL_SYLLABLE_START && code <= HANGUL_SYLLABLE_END;
 }
 
+const NON_ROMAN_LANGUAGE_CODES: ReadonlySet<string> = new Set([
+  'ko', 'ja', 'zh', 'zs',
+  'ru', 'uk', 'bg', 'be', 'mk', 'mn', 'ky', 'kk', 'tg', 'sr',
+  'el',
+  'ar', 'fa', 'ur', 'ps', 'dv',
+  'he', 'yi',
+  'hi', 'bn', 'ta', 'te', 'kn', 'ml', 'mr', 'pa', 'gu', 'ne', 'si', 'as', 'or',
+  'th', 'lo', 'km', 'my', 'bo', 'dz',
+  'ka', 'hy',
+  'am', 'ti',
+]);
+
 function normalizeLanguageCode(learningLanguage?: string): string {
   if (!learningLanguage) {
     return '';
   }
   return learningLanguage.trim().toLowerCase().split(/[-_]/)[0] ?? '';
+}
+
+export function isNonRomanLanguage(learningLanguage?: string): boolean {
+  const code = normalizeLanguageCode(learningLanguage);
+  if (!code) {
+    return false;
+  }
+  return NON_ROMAN_LANGUAGE_CODES.has(code);
+}
+
+export function shouldIncludeRomanizationColumn(
+  learningLanguage?: string,
+  disableRomanization?: boolean,
+): boolean {
+  return Boolean(learningLanguage && isNonRomanLanguage(learningLanguage) && !disableRomanization);
 }
 
 export function isNonRomanScript(text: string): boolean {

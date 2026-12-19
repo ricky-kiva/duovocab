@@ -86,14 +86,14 @@ describe('sheets.repo', () => {
         spreadsheetId: 'sheet-456',
         spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-456/edit',
         sheetId: 789,
-        sheetTitle: 'en->ko',
+        sheetTitle: 'EN -> KO',
       });
 
       expect(calls).toHaveLength(6);
       expect(calls.every((c) => c.headers['authorization'] === 'Bearer token-abc')).toBe(true);
       const addSheetCall = calls[5]!;
       expect(addSheetCall.body).toEqual({
-        requests: [{ addSheet: { properties: { title: 'en->ko' } } }],
+        requests: [{ addSheet: { properties: { title: 'EN -> KO' } } }],
       });
     });
 
@@ -121,8 +121,8 @@ describe('sheets.repo', () => {
           return jsonResponse(200, {
             spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-existing',
             sheets: [
-              { properties: { sheetId: 0, title: 'en->es' } },
-              { properties: { sheetId: 42, title: 'en->ja' } },
+              { properties: { sheetId: 0, title: 'EN -> ES' } },
+              { properties: { sheetId: 42, title: 'EN -> JA' } },
             ],
           });
         }
@@ -136,9 +136,52 @@ describe('sheets.repo', () => {
         spreadsheetId: 'sheet-existing',
         spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-existing',
         sheetId: 0,
-        sheetTitle: 'en->es',
+        sheetTitle: 'EN -> ES',
       });
       expect(calls).toHaveLength(3);
+    });
+
+    it('renames an existing legacy tab (en->ko or en→ko) to standardized EN -> KO without touching user sheets', async () => {
+      const { fetchFn, calls } = createMockFetch((call) => {
+        if (call.url.startsWith('https://sheets.googleapis.com/v4/spreadsheets/sheet-1?') && call.method === 'GET') {
+          return jsonResponse(200, {
+            spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+            sheets: [
+              { properties: { sheetId: 7, title: 'en→ko' } },
+              { properties: { sheetId: 9, title: 'My Notes' } },
+            ],
+          });
+        }
+        if (call.url === 'https://sheets.googleapis.com/v4/spreadsheets/sheet-1:batchUpdate' && call.method === 'POST') {
+          return jsonResponse(200, { replies: [{}] });
+        }
+        throw new Error(`Unexpected fetch call: ${call.method} ${call.url}`);
+      });
+
+      const repo = new DefaultSheetsRepository({ fetchFn });
+      const meta = await repo.ensureCourseSheetTab(
+        'token-1',
+        'sheet-1',
+        'https://docs.google.com/spreadsheets/d/sheet-1',
+        'en->ko',
+      );
+
+      expect(meta).toEqual({
+        spreadsheetId: 'sheet-1',
+        spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
+        sheetId: 7,
+        sheetTitle: 'EN -> KO',
+      });
+      expect(calls[1]!.body).toEqual({
+        requests: [
+          {
+            updateSheetProperties: {
+              properties: { sheetId: 7, title: 'EN -> KO' },
+              fields: 'title',
+            },
+          },
+        ],
+      });
     });
 
     it('creates a new course tab in an existing spreadsheet when switching courses', async () => {
@@ -146,12 +189,12 @@ describe('sheets.repo', () => {
         if (call.url.startsWith('https://sheets.googleapis.com/v4/spreadsheets/sheet-1?') && call.method === 'GET') {
           return jsonResponse(200, {
             spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
-            sheets: [{ properties: { sheetId: 0, title: 'en->ko' } }],
+            sheets: [{ properties: { sheetId: 0, title: 'EN -> KO' } }],
           });
         }
         if (call.url === 'https://sheets.googleapis.com/v4/spreadsheets/sheet-1:batchUpdate' && call.method === 'POST') {
           return jsonResponse(200, {
-            replies: [{ addSheet: { properties: { sheetId: 202, title: 'en->fr' } } }],
+            replies: [{ addSheet: { properties: { sheetId: 202, title: 'EN -> FR' } } }],
           });
         }
         throw new Error(`Unexpected fetch call: ${call.method} ${call.url}`);
@@ -169,7 +212,7 @@ describe('sheets.repo', () => {
         spreadsheetId: 'sheet-1',
         spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-1',
         sheetId: 202,
-        sheetTitle: 'en->fr',
+        sheetTitle: 'EN -> FR',
       });
     });
 
@@ -489,6 +532,159 @@ describe('sheets.repo', () => {
       const requests = (calls[1]!.body as { requests: Array<Record<string, unknown>> }).requests;
       const updateCellsRequests = requests.filter((r) => 'updateCells' in r);
       expect(updateCellsRequests).toHaveLength(2);
+    });
+  });
+
+  describe('sheet listing and cleanup', () => {
+    it('lists sheet tab summaries with sheetId, title, and index', async () => {
+      const { fetchFn } = createMockFetch(() =>
+        jsonResponse(200, {
+          sheets: [
+            { properties: { sheetId: 0, title: 'Sheet1', index: 0 } },
+            { properties: { sheetId: 11, title: 'EN -> KO', index: 1 } },
+          ],
+        }),
+      );
+      const repo = new DefaultSheetsRepository({ fetchFn });
+
+      expect(await repo.listSheetTabs('tok', 'sheet-1')).toEqual([
+        { sheetId: 0, title: 'Sheet1', index: 0 },
+        { sheetId: 11, title: 'EN -> KO', index: 1 },
+      ]);
+    });
+
+    it('deletes unused empty Sheet1 when another sheet exists', async () => {
+      const { fetchFn, calls } = createMockFetch((call) => {
+        if (call.url.includes('fields=sheets')) {
+          return jsonResponse(200, {
+            sheets: [
+              { properties: { sheetId: 0, title: 'Sheet1', index: 0 } },
+              { properties: { sheetId: 42, title: 'EN -> KO', index: 1 } },
+            ],
+          });
+        }
+        if (call.url.includes('/values/')) {
+          return jsonResponse(200, { range: "'Sheet1'!A1:Z1" });
+        }
+        if (call.url.endsWith(':batchUpdate')) {
+          return jsonResponse(200, { replies: [{}] });
+        }
+        throw new Error(`Unexpected call: ${call.method} ${call.url}`);
+      });
+
+      const repo = new DefaultSheetsRepository({ fetchFn });
+      const deleted = await repo.deleteUnusedDefaultSheet1('tok', 'sheet-1');
+
+      expect(deleted).toBe(true);
+      const batchCall = calls.find((c) => c.url.endsWith(':batchUpdate'));
+      expect(batchCall?.body).toEqual({
+        requests: [{ deleteSheet: { sheetId: 0 } }],
+      });
+    });
+
+    it('preserves Sheet1 if it contains user data or is the only sheet', async () => {
+      const repoWithData = new DefaultSheetsRepository({
+        fetchFn: createMockFetch((call) => {
+          if (call.url.includes('fields=sheets')) {
+            return jsonResponse(200, {
+              sheets: [
+                { properties: { sheetId: 0, title: 'Sheet1', index: 0 } },
+                { properties: { sheetId: 42, title: 'EN -> KO', index: 1 } },
+              ],
+            });
+          }
+          return jsonResponse(200, { values: [['My custom note']] });
+        }).fetchFn,
+      });
+      expect(await repoWithData.deleteUnusedDefaultSheet1('tok', 'sheet-1')).toBe(false);
+
+      const repoSoleSheet = new DefaultSheetsRepository({
+        fetchFn: createMockFetch(() =>
+          jsonResponse(200, {
+            sheets: [{ properties: { sheetId: 0, title: 'Sheet1', index: 0 } }],
+          }),
+        ).fetchFn,
+      });
+      expect(await repoSoleSheet.deleteUnusedDefaultSheet1('tok', 'sheet-1')).toBe(false);
+    });
+
+    it('cleanupDuovocabSheets removes only unused Sheet1 and irrelevant Duovocab-managed tabs, never user sheets', async () => {
+      const { fetchFn, calls } = createMockFetch((call) => {
+        if (call.url.includes('fields=sheets')) {
+          return jsonResponse(200, {
+            sheets: [
+              { properties: { sheetId: 0, title: 'Sheet1', index: 0 } },
+              { properties: { sheetId: 10, title: 'EN -> KO', index: 1 } },
+              { properties: { sheetId: 20, title: 'en->fr', index: 2 } },
+              { properties: { sheetId: 30, title: 'Grammar Notes', index: 3 } },
+              { properties: { sheetId: 40, title: 'Sheet2', index: 4 } },
+            ],
+          });
+        }
+        if (call.url.includes('/values/')) {
+          return jsonResponse(200, {});
+        }
+        if (call.url.endsWith(':batchUpdate')) {
+          return jsonResponse(200, { replies: [{}, {}] });
+        }
+        throw new Error(`Unexpected call: ${call.method} ${call.url}`);
+      });
+
+      const repo = new DefaultSheetsRepository({ fetchFn });
+      const removed = await repo.cleanupDuovocabSheets('tok', 'sheet-1', {
+        keepSheetTitles: ['EN -> KO'],
+      });
+
+      expect(removed).toEqual(['Sheet1', 'en->fr']);
+      const batchCall = calls.find((c) => c.url.endsWith(':batchUpdate'));
+      expect(batchCall?.body).toEqual({
+        requests: [
+          { deleteSheet: { sheetId: 0 } },
+          { deleteSheet: { sheetId: 20 } },
+        ],
+      });
+    });
+
+    it('cleanupDuovocabSheets preserves non-empty Duovocab-managed tabs while deleting empty legacy tabs', async () => {
+      const { fetchFn, calls } = createMockFetch((call) => {
+        if (call.url.includes('fields=sheets')) {
+          return jsonResponse(200, {
+            sheets: [
+              { properties: { sheetId: 10, title: 'EN -> KO', index: 0 } },
+              { properties: { sheetId: 20, title: 'EN -> DE', index: 1 } },
+              { properties: { sheetId: 30, title: 'en->fr', index: 2 } },
+              { properties: { sheetId: 40, title: 'My Custom Tab', index: 3 } },
+            ],
+          });
+        }
+        if (call.url.includes('/values/')) {
+          const decoded = decodeURIComponent(call.url);
+          if (decoded.includes("'EN -> DE'")) {
+            return jsonResponse(200, {
+              values: [
+                ['Word', 'Translation', 'Tags'],
+                ['Apfel', 'apple', 'duo'],
+              ],
+            });
+          }
+          return jsonResponse(200, {});
+        }
+        if (call.url.endsWith(':batchUpdate')) {
+          return jsonResponse(200, { replies: [{}] });
+        }
+        throw new Error(`Unexpected call: ${call.method} ${call.url}`);
+      });
+
+      const repo = new DefaultSheetsRepository({ fetchFn });
+      const removed = await repo.cleanupDuovocabSheets('tok', 'sheet-1', {
+        keepSheetTitles: ['EN -> KO'],
+      });
+
+      expect(removed).toEqual(['en->fr']);
+      const batchCall = calls.find((c) => c.url.endsWith(':batchUpdate'));
+      expect(batchCall?.body).toEqual({
+        requests: [{ deleteSheet: { sheetId: 30 } }],
+      });
     });
   });
 });

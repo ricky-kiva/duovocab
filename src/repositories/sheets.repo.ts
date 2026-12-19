@@ -1,3 +1,9 @@
+import {
+  formatCoursePairLabel,
+  isDefaultBlankSheetTitle,
+  isDuovocabManagedSheetTitle,
+} from '../models/vocab';
+
 export interface SheetRowData {
   readonly word: string;
   readonly translation: string;
@@ -10,6 +16,12 @@ export interface SheetMetadata {
   readonly spreadsheetUrl: string;
   readonly sheetId: number;
   readonly sheetTitle: string;
+}
+
+export interface SheetTabSummary {
+  readonly sheetId: number;
+  readonly title: string;
+  readonly index: number;
 }
 
 export class GoogleAuthError extends Error {
@@ -30,6 +42,13 @@ export interface SheetsRepository {
     spreadsheetUrl: string,
     courseKey: string,
   ): Promise<SheetMetadata>;
+  listSheetTabs?(accessToken: string, spreadsheetId: string): Promise<readonly SheetTabSummary[]>;
+  deleteUnusedDefaultSheet1?(accessToken: string, spreadsheetId: string): Promise<boolean>;
+  cleanupDuovocabSheets?(
+    accessToken: string,
+    spreadsheetId: string,
+    options: { readonly keepSheetTitles: readonly string[] },
+  ): Promise<readonly string[]>;
   readAllRows(
     accessToken: string,
     spreadsheetId: string,
@@ -66,6 +85,17 @@ function escapeDriveQueryLiteral(value: string): string {
 
 function formatA1SheetTitle(sheetTitle: string): string {
   return `'${sheetTitle.replace(/'/g, "''")}'`;
+}
+
+const MANAGED_PAIR_RE = /^([a-z]{2,3})\s*(?:->|→)\s*([a-z]{2,3})$/i;
+
+function resolveCourseSheetTitle(courseKey: string): string {
+  const trimmed = courseKey.trim();
+  const match = MANAGED_PAIR_RE.exec(trimmed);
+  if (match) {
+    return formatCoursePairLabel(match[1]!, match[2]!);
+  }
+  return trimmed;
 }
 
 function buildDefaultSpreadsheetUrl(spreadsheetId: string): string {
@@ -315,12 +345,145 @@ export class DefaultSheetsRepository implements SheetsRepository {
     return this.ensureCourseSheetTab(accessToken, spreadsheet.id, spreadsheet.url, courseKey);
   }
 
+  async listSheetTabs(accessToken: string, spreadsheetId: string): Promise<readonly SheetTabSummary[]> {
+    const metaUrl =
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}` +
+      `?fields=${encodeURIComponent('sheets(properties(sheetId,title,index))')}`;
+
+    const body = await this.requestJson(metaUrl, accessToken, { method: 'GET' });
+    const tabs: SheetTabSummary[] = [];
+
+    if (isRecord(body) && Array.isArray(body.sheets)) {
+      for (let i = 0; i < body.sheets.length; i++) {
+        const sheet = body.sheets[i];
+        if (!isRecord(sheet) || !isRecord(sheet.properties)) {
+          continue;
+        }
+        const sheetId = sheet.properties.sheetId;
+        const title = sheet.properties.title;
+        const index =
+          typeof sheet.properties.index === 'number' && Number.isFinite(sheet.properties.index)
+            ? sheet.properties.index
+            : i;
+        if (typeof sheetId === 'number' && Number.isFinite(sheetId) && typeof title === 'string') {
+          tabs.push({ sheetId, title, index });
+        }
+      }
+    }
+
+    tabs.sort((a, b) => a.index - b.index);
+    return tabs;
+  }
+
+  private async isSheetEmpty(
+    accessToken: string,
+    spreadsheetId: string,
+    sheetTitle: string,
+  ): Promise<boolean> {
+    const a1Range = formatA1SheetTitle(sheetTitle);
+    const url =
+      `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(a1Range)}` +
+      '?majorDimension=ROWS';
+    const body = await this.requestJson(url, accessToken, { method: 'GET' });
+    if (!isRecord(body) || !Array.isArray(body.values) || body.values.length === 0) {
+      return true;
+    }
+    return !body.values.some(
+      (row) =>
+        Array.isArray(row) &&
+        row.some((cell) => cell !== undefined && cell !== null && String(cell).trim().length > 0),
+    );
+  }
+
+  async deleteUnusedDefaultSheet1(accessToken: string, spreadsheetId: string): Promise<boolean> {
+    const tabs = await this.listSheetTabs(accessToken, spreadsheetId);
+    if (tabs.length <= 1) {
+      return false;
+    }
+
+    const defaultSheet = tabs.find((tab) => isDefaultBlankSheetTitle(tab.title));
+    if (!defaultSheet) {
+      return false;
+    }
+
+    const empty = await this.isSheetEmpty(accessToken, spreadsheetId, defaultSheet.title);
+    if (!empty) {
+      return false;
+    }
+
+    const batchUrl = `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
+    await this.requestJson(batchUrl, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [{ deleteSheet: { sheetId: defaultSheet.sheetId } }],
+      }),
+    });
+    return true;
+  }
+
+  async cleanupDuovocabSheets(
+    accessToken: string,
+    spreadsheetId: string,
+    options: { readonly keepSheetTitles: readonly string[] },
+  ): Promise<readonly string[]> {
+    const tabs = await this.listSheetTabs(accessToken, spreadsheetId);
+    if (tabs.length <= 1) {
+      return [];
+    }
+
+    const keepSet = new Set<string>();
+    for (const raw of options.keepSheetTitles) {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        continue;
+      }
+      keepSet.add(trimmed);
+      keepSet.add(resolveCourseSheetTitle(trimmed));
+    }
+
+    const toDelete: SheetTabSummary[] = [];
+    for (const tab of tabs) {
+      if (tabs.length - toDelete.length <= 1) {
+        break;
+      }
+      const trimmed = tab.title.trim();
+      const resolved = resolveCourseSheetTitle(trimmed);
+      if (keepSet.has(trimmed) || keepSet.has(resolved)) {
+        continue;
+      }
+
+      if (isDefaultBlankSheetTitle(trimmed) || isDuovocabManagedSheetTitle(trimmed)) {
+        const empty = await this.isSheetEmpty(accessToken, spreadsheetId, tab.title);
+        if (empty) {
+          toDelete.push(tab);
+        }
+      }
+    }
+
+    if (toDelete.length === 0) {
+      return [];
+    }
+
+    const batchUrl = `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
+    await this.requestJson(batchUrl, accessToken, {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: toDelete.map((tab) => ({
+          deleteSheet: { sheetId: tab.sheetId },
+        })),
+      }),
+    });
+
+    return toDelete.map((tab) => tab.title);
+  }
+
   async ensureCourseSheetTab(
     accessToken: string,
     spreadsheetId: string,
     spreadsheetUrl: string,
     courseKey: string,
   ): Promise<SheetMetadata> {
+    const targetTitle = resolveCourseSheetTitle(courseKey);
     const metaUrl =
       `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}` +
       `?fields=${encodeURIComponent('spreadsheetUrl,sheets(properties(sheetId,title))')}`;
@@ -331,6 +494,7 @@ export class DefaultSheetsRepository implements SheetsRepository {
         ? body.spreadsheetUrl
         : spreadsheetUrl || buildDefaultSpreadsheetUrl(spreadsheetId);
 
+    let legacyMatch: { readonly sheetId: number; readonly title: string } | null = null;
     if (isRecord(body) && Array.isArray(body.sheets)) {
       for (const sheet of body.sheets) {
         if (!isRecord(sheet) || !isRecord(sheet.properties)) {
@@ -338,25 +502,61 @@ export class DefaultSheetsRepository implements SheetsRepository {
         }
         const title = sheet.properties.title;
         const sheetId = sheet.properties.sheetId;
-        if (title === courseKey && typeof sheetId === 'number' && Number.isFinite(sheetId)) {
+        if (typeof title !== 'string' || typeof sheetId !== 'number' || !Number.isFinite(sheetId)) {
+          continue;
+        }
+        if (title === targetTitle) {
           return {
             spreadsheetId,
             spreadsheetUrl: resolvedUrl,
             sheetId,
-            sheetTitle: courseKey,
+            sheetTitle: targetTitle,
           };
+        }
+        if (
+          legacyMatch === null &&
+          isDuovocabManagedSheetTitle(title) &&
+          resolveCourseSheetTitle(title) === targetTitle
+        ) {
+          legacyMatch = { sheetId, title };
         }
       }
     }
 
     const batchUrl = `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
+
+    if (legacyMatch !== null) {
+      await this.requestJson(batchUrl, accessToken, {
+        method: 'POST',
+        body: JSON.stringify({
+          requests: [
+            {
+              updateSheetProperties: {
+                properties: {
+                  sheetId: legacyMatch.sheetId,
+                  title: targetTitle,
+                },
+                fields: 'title',
+              },
+            },
+          ],
+        }),
+      });
+      return {
+        spreadsheetId,
+        spreadsheetUrl: resolvedUrl,
+        sheetId: legacyMatch.sheetId,
+        sheetTitle: targetTitle,
+      };
+    }
+
     const batchRes = await this.requestJson(batchUrl, accessToken, {
       method: 'POST',
       body: JSON.stringify({
         requests: [
           {
             addSheet: {
-              properties: { title: courseKey },
+              properties: { title: targetTitle },
             },
           },
         ],
@@ -372,13 +572,13 @@ export class DefaultSheetsRepository implements SheetsRepository {
             spreadsheetId,
             spreadsheetUrl: resolvedUrl,
             sheetId,
-            sheetTitle: courseKey,
+            sheetTitle: targetTitle,
           };
         }
       }
     }
 
-    throw new Error(`Failed to create worksheet tab "${courseKey}" in spreadsheet.`);
+    throw new Error(`Failed to create worksheet tab "${targetTitle}" in spreadsheet.`);
   }
 
   async readAllRows(

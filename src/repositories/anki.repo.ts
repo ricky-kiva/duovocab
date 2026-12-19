@@ -1,3 +1,4 @@
+import { normalizeWordKey } from '../models/vocab';
 import { ANKI_MODEL_NAME } from '../services/anki-card.service';
 
 export interface AnkiNoteInput {
@@ -53,6 +54,64 @@ export interface AnkiRepositoryDeps {
 
 export function isAnkiDuplicateError(err: unknown): boolean {
   return err instanceof Error && /duplicate/i.test(err.message);
+}
+
+export function escapeAnkiQueryValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+const DUOVOCAB_WORD_DIV_RE = /<div[^>]*class=["']duovocab-word["'][^>]*>([\s\S]*?)<\/div>/i;
+
+function unescapeHtmlEntities(input: string): string {
+  return input
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+export function extractWordFromAnkiBack(backHtml: string): string {
+  const match = DUOVOCAB_WORD_DIV_RE.exec(backHtml);
+  if (!match) {
+    return '';
+  }
+  return unescapeHtmlEntities(match[1] ?? '').trim();
+}
+
+const NOTES_INFO_CHUNK_SIZE = 200;
+
+/**
+ * Loads existing notes in the target Anki deck keyed by normalized word from Back HTML.
+ * Scoped strictly to `deck:"<deckName>"` so words in other language decks are never conflated.
+ */
+export async function loadExistingDeckWordsMap(
+  ankiRepo: AnkiRepository,
+  deckName: string,
+  baseUrl?: string,
+): Promise<Map<string, AnkiNoteInfo>> {
+  const escapedDeck = escapeAnkiQueryValue(deckName);
+  const noteIds = await ankiRepo.findNotes(`deck:"${escapedDeck}"`, baseUrl);
+  const byWord = new Map<string, AnkiNoteInfo>();
+
+  if (noteIds.length === 0) {
+    return byWord;
+  }
+
+  for (let i = 0; i < noteIds.length; i += NOTES_INFO_CHUNK_SIZE) {
+    const chunk = noteIds.slice(i, i + NOTES_INFO_CHUNK_SIZE);
+    const infoList = await ankiRepo.notesInfo(chunk, baseUrl);
+    for (const info of infoList) {
+      const backHtml = info.fields.Back?.value ?? '';
+      const word = extractWordFromAnkiBack(backHtml);
+      const key = normalizeWordKey(word);
+      if (key.length > 0 && !byWord.has(key)) {
+        byWord.set(key, info);
+      }
+    }
+  }
+
+  return byWord;
 }
 
 export class AnkiConnectError extends Error {

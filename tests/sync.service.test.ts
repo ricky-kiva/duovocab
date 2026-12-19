@@ -122,13 +122,13 @@ function createMockSheetsRepo(
   const repo: SheetsRepository = {
     ensureDuovocabSpreadsheet: vi.fn(async (_token, courseKey) => ({
       ...state.meta,
-      sheetTitle: courseKey,
+      sheetTitle: courseKey === 'en->ko' ? 'EN -> KO' : courseKey,
     })),
     ensureCourseSheetTab: vi.fn(async (_token, spreadsheetId, spreadsheetUrl, courseKey) => ({
       spreadsheetId,
       spreadsheetUrl: spreadsheetUrl || state.meta.spreadsheetUrl,
       sheetId: state.meta.sheetId,
-      sheetTitle: courseKey,
+      sheetTitle: courseKey === 'en->ko' ? 'EN -> KO' : courseKey,
     })),
     readAllRows: vi.fn(async () => ({
       includeRomanizationHeader: state.includeRomanizationHeader,
@@ -142,6 +142,7 @@ function createMockSheetsRepo(
         includeRomanizationColumn: options.includeRomanizationColumn,
       });
     }),
+    deleteUnusedDefaultSheet1: vi.fn(async () => true),
   };
 
   return { repo, state };
@@ -519,7 +520,7 @@ describe('sync.service', () => {
         warnings: [],
       });
       expect(sheetsRepo.readAllRows).not.toHaveBeenCalled();
-      expect(ankiRepo.ensureDeck).toHaveBeenCalledWith('Duovocab', 'http://127.0.0.1:8765');
+      expect(ankiRepo.ensureDeck).toHaveBeenCalledWith('Duovocab (KO)', 'http://127.0.0.1:8765');
       expect(ankiRepo.ensureBasicReversedModel).toHaveBeenCalledOnce();
       expect(ankiRepo.addNotes).toHaveBeenCalledOnce();
 
@@ -608,7 +609,7 @@ describe('sync.service', () => {
       expect(result.addedCount).toBe(0);
       expect(result.updatedCount).toBe(1);
       expect(ankiRepo.findNotes).toHaveBeenCalledWith(
-        'deck:"My \\"Spanish\\" Deck" Front:"say &quot;hello&quot;"',
+        'deck:"My \\"Spanish\\" Deck (ES)" Front:"say &quot;hello&quot;"',
         'http://127.0.0.1:8765',
       );
       expect(ankiRepo.updateNoteFields).toHaveBeenCalledWith(
@@ -713,14 +714,14 @@ describe('sync.service', () => {
       });
 
       expect(result.unchangedCount).toBe(1);
-      expect(ankiRepo.ensureDeck).toHaveBeenCalledWith('Renamed Korean', 'http://127.0.0.1:8765');
+      expect(ankiRepo.ensureDeck).toHaveBeenCalledWith('Renamed Korean (KO)', 'http://127.0.0.1:8765');
       expect(ankiRepo.findCards).toHaveBeenCalledWith(
-        'nid:301 -deck:"Renamed Korean"',
+        'nid:301 -deck:"Renamed Korean (KO)"',
         'http://127.0.0.1:8765',
       );
       expect(ankiRepo.changeDeck).toHaveBeenCalledWith(
         [401, 402],
-        'Renamed Korean',
+        'Renamed Korean (KO)',
         'http://127.0.0.1:8765',
       );
     });
@@ -756,11 +757,11 @@ describe('sync.service', () => {
 
       expect(result.updatedCount).toBe(1);
       expect(ankiRepo.findCards).toHaveBeenCalledWith(
-        'nid:12 -deck:"Deck Name"',
+        'nid:12 -deck:"Deck Name (ES)"',
         'http://127.0.0.1:8765',
       );
       expect(ankiRepo.findNotes).toHaveBeenCalledWith(
-        'deck:"Deck Name" Front:"line1 line2 line3"',
+        'deck:"Deck Name (ES)" Front:"line1 line2 line3"',
         'http://127.0.0.1:8765',
       );
     });
@@ -989,6 +990,128 @@ describe('sync.service', () => {
 
       const savedCache = await storageRepo.getCourseSyncCache('en->ko');
       expect(savedCache.knownDuolingoKeys).toEqual(['여우', '사과']);
+    });
+
+    it('omits Romanization column in Sheets for Roman-script courses (e.g. German)', async () => {
+      const storageRepo = createMemoryStorageRepo();
+      const { repo: sheetsRepo, state } = createMockSheetsRepo();
+      const ankiRepo = createMockAnkiRepo();
+      const syncService = new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+
+      await syncService.sync({
+        courseKey: 'en->de',
+        learningLanguage: 'de',
+        duolingoLexemes: [
+          { word: 'Apfel', translation: 'apple', learningLanguage: 'de', fromLanguage: 'en' },
+        ],
+        settings: { ...DEFAULT_APP_SETTINGS, disableRomanization: false },
+        connections: { ...baseConnections, ankiConnectConnected: false },
+      });
+
+      expect(state.writtenCalls).toHaveLength(1);
+      expect(state.writtenCalls[0]!.includeRomanizationColumn).toBe(false);
+    });
+
+    it('calls deleteUnusedDefaultSheet1 on first sync and ignores deletion failures gracefully', async () => {
+      const storageRepo = createMemoryStorageRepo();
+      const { repo: sheetsRepo } = createMockSheetsRepo();
+      (sheetsRepo.deleteUnusedDefaultSheet1 as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+        new Error('Sheet1 protected'),
+      );
+      const ankiRepo = createMockAnkiRepo();
+      const syncService = new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+
+      const result = await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [
+          { word: '물', translation: 'water', learningLanguage: 'ko', fromLanguage: 'en' },
+        ],
+        settings: DEFAULT_APP_SETTINGS,
+        connections: { ...baseConnections, ankiConnectConnected: false },
+      });
+
+      expect(sheetsRepo.deleteUnusedDefaultSheet1).toHaveBeenCalledWith('valid-token', 'sheet-1');
+      expect(result.sheetSynced).toBe(true);
+      expect(result.warnings.some((w) => w.includes('Sheet1'))).toBe(true);
+    });
+
+    it('prevents duplicate inserts by checking existing notes in target deck before addNotes even when cache is empty', async () => {
+      const storageRepo = createMemoryStorageRepo();
+      const { repo: sheetsRepo } = createMockSheetsRepo();
+      const ankiRepo = createMockAnkiRepo({
+        findNotes: vi.fn(async (query: string) =>
+          query === 'deck:"Duovocab (KO)"' ? [901] : [],
+        ),
+        notesInfo: vi.fn(async () => [
+          {
+            noteId: 901,
+            modelName: ANKI_MODEL_NAME,
+            fields: {
+              Front: { value: 'apple' },
+              Back: { value: '<div class="duovocab-word">사과</div>\n<summary style="font-size: 0.8em;">sagwa</summary>' },
+            },
+            tags: ['duo'],
+          },
+        ]),
+      });
+      const syncService = new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+
+      const result = await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [
+          { word: '사과', translation: 'apple', learningLanguage: 'ko', fromLanguage: 'en' },
+          { word: '물', translation: 'water', learningLanguage: 'ko', fromLanguage: 'en' },
+        ],
+        settings: DEFAULT_APP_SETTINGS,
+        connections: { ...baseConnections, googleSheetsConnected: false },
+      });
+
+      expect(result.unchangedCount).toBe(1);
+      expect(result.addedCount).toBe(1);
+      expect(result.updatedCount).toBe(0);
+      expect(ankiRepo.addNotes).toHaveBeenCalledWith(
+        [
+          expect.objectContaining({
+            deckName: 'Duovocab (KO)',
+            fields: expect.objectContaining({ Front: 'water' }),
+          }),
+        ],
+        'http://127.0.0.1:8765',
+      );
+      const savedCache = await storageRepo.getCourseSyncCache('en->ko');
+      expect(savedCache.syncedNoteIds['사과']).toBe(901);
+      expect(savedCache.syncedNoteIds['물']).toBe(501);
+    });
+
+    it('keeps words from different languages isolated in separate Duovocab (CODE) decks', async () => {
+      const storageRepo = createMemoryStorageRepo();
+      const { repo: sheetsRepo } = createMockSheetsRepo();
+      const ankiRepo = createMockAnkiRepo();
+      const syncService = new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+
+      await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [
+          { word: '사과', translation: 'apple', learningLanguage: 'ko', fromLanguage: 'en' },
+        ],
+        settings: DEFAULT_APP_SETTINGS,
+        connections: { ...baseConnections, googleSheetsConnected: false },
+      });
+      await syncService.sync({
+        courseKey: 'en->de',
+        learningLanguage: 'de',
+        duolingoLexemes: [
+          { word: 'Apfel', translation: 'apple', learningLanguage: 'de', fromLanguage: 'en' },
+        ],
+        settings: DEFAULT_APP_SETTINGS,
+        connections: { ...baseConnections, googleSheetsConnected: false },
+      });
+
+      expect(ankiRepo.ensureDeck).toHaveBeenNthCalledWith(1, 'Duovocab (KO)', 'http://127.0.0.1:8765');
+      expect(ankiRepo.ensureDeck).toHaveBeenNthCalledWith(2, 'Duovocab (DE)', 'http://127.0.0.1:8765');
     });
   });
 });

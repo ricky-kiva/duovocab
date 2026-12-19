@@ -946,13 +946,13 @@ describe('HomeController & HomeView', () => {
     await ctrlDuo.init();
 
     const csvRes = await ctrlDuo.exportFormat('csv');
-    expect(csvRes?.filename).toBe('MyKorean.csv');
+    expect(csvRes?.filename).toBe('MyKorean (KO).csv');
     const csvText = new TextDecoder().decode(csvRes!.data);
     expect(csvText).toContain('사랑,love,sarang,duo');
     expect(hDuoOnly.downloadedFiles).toHaveLength(1);
 
     const apkgRes = await ctrlDuo.exportFormat('apkg');
-    expect(apkgRes?.filename).toBe('MyKorean.apkg');
+    expect(apkgRes?.filename).toBe('MyKorean (KO).apkg');
     const zip = await JSZip.loadAsync(apkgRes!.data);
     expect(zip.file('collection.anki2')).not.toBeNull();
 
@@ -990,7 +990,9 @@ describe('HomeController & HomeView', () => {
     await ctrlSheets.init();
 
     const xlsxWithManual = await ctrlSheets.exportFormat('xlsx');
+    expect(xlsxWithManual?.filename).toBe('MergedDeck (KO).xlsx');
     const wb1 = XLSX.read(xlsxWithManual!.data, { type: 'array' });
+    expect(wb1.SheetNames[0]).toBe('EN -> KO');
     const rows1 = XLSX.utils.sheet_to_json<string[]>(wb1.Sheets[wb1.SheetNames[0]!]!, { header: 1 });
     expect(rows1).toEqual([
       ['Word', 'Translation', 'Romanization', 'Tags'],
@@ -1179,6 +1181,51 @@ describe('HomeController & HomeView', () => {
     view.unmount();
     container.remove();
     outsideBtn.remove();
+  });
+
+  it('exportFormat() omits Romanization column and names deck/sheet per language for Roman-script courses', async () => {
+    const germanCourse: DuolingoCourse = {
+      id: 'DUOLINGO_DE_EN',
+      title: 'German',
+      fromLanguage: 'en',
+      learningLanguage: 'de',
+    };
+    const h = await createTestHarness({
+      courses: [KOREAN_COURSE, germanCourse],
+      settings: {
+        ...DEFAULT_APP_SETTINGS,
+        selectedCourseId: germanCourse.id,
+        selectedFromLanguage: 'en',
+        selectedLearningLanguage: 'de',
+        ankiDeckTitle: 'Duovocab',
+        disableRomanization: false,
+      },
+      lexemesResponse: {
+        ok: true,
+        source: 'api',
+        lexemes: [
+          { word: 'Hund', translation: 'dog', fromLanguage: 'en', learningLanguage: 'de' },
+        ],
+      },
+    });
+    const ctrl = new HomeController(h.ctx, h.controllerOpts);
+    await ctrl.init();
+
+    const csvRes = await ctrl.exportFormat('csv');
+    expect(csvRes?.filename).toBe('Duovocab (DE).csv');
+    const csvText = new TextDecoder().decode(csvRes!.data);
+    expect(csvText.split('\n')[0]?.trim()).toBe('Word,Translation,Tags');
+    expect(csvText).not.toContain('Romanization');
+
+    const xlsxRes = await ctrl.exportFormat('xlsx');
+    expect(xlsxRes?.filename).toBe('Duovocab (DE).xlsx');
+    const wb = XLSX.read(xlsxRes!.data, { type: 'array' });
+    expect(wb.SheetNames).toEqual(['EN -> DE']);
+    const rows = XLSX.utils.sheet_to_json<string[]>(wb.Sheets['EN -> DE']!, { header: 1 });
+    expect(rows).toEqual([
+      ['Word', 'Translation', 'Tags'],
+      ['Hund', 'dog', 'duo'],
+    ]);
   });
 
   it('init() preserves accordion states toggled while Duolingo auth check is still pending', async () => {
