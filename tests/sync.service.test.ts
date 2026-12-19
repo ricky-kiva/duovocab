@@ -864,5 +864,41 @@ describe('sync.service', () => {
         'http://127.0.0.1:8765',
       );
     });
+
+    it('preserves previously synced duo rows with warning when Duolingo unexpectedly returns 0 lexemes', async () => {
+      const storageRepo = createMemoryStorageRepo({
+        'duovocab_course_cache:en->ko': {
+          courseKey: 'en->ko',
+          knownDuolingoKeys: ['여우', '사과'],
+          syncedNoteHashes: {},
+          syncedNoteIds: {},
+        },
+      });
+      const { repo: sheetsRepo, state } = createMockSheetsRepo([
+        { word: '여우', translation: 'fox', romanization: 'yeou', tags: 'duo' },
+        { word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' },
+      ]);
+      const ankiRepo = createMockAnkiRepo();
+      const syncService = new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+
+      const result = await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [],
+        duolingoCheckSkipped: false,
+        settings: DEFAULT_APP_SETTINGS,
+        connections: {
+          ...baseConnections,
+          ankiConnectConnected: false,
+        },
+      });
+
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toContain('0 learned words');
+      expect(state.rows.map((r) => r.word)).toEqual(['여우', '사과']);
+
+      const savedCache = await storageRepo.getCourseSyncCache('en->ko');
+      expect(savedCache.knownDuolingoKeys).toEqual(['여우', '사과']);
+    });
   });
 });

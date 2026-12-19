@@ -384,9 +384,18 @@ export class SyncService {
       }
     }
 
-    const isDuoSkipped = duolingoCheckSkipped && duolingoLexemes.length === 0;
-    if (isDuoSkipped) {
+    const isSuspiciousEmptyFetch =
+      !duolingoCheckSkipped &&
+      duolingoLexemes.length === 0 &&
+      cache.knownDuolingoKeys.length > 0;
+    const effectiveCheckSkipped = duolingoCheckSkipped || isSuspiciousEmptyFetch;
+    const isDuoSkipped = effectiveCheckSkipped && duolingoLexemes.length === 0;
+    if (duolingoCheckSkipped && duolingoLexemes.length === 0) {
       warnings.push(LOGGED_OUT_SYNC_WARNING);
+    } else if (isSuspiciousEmptyFetch) {
+      warnings.push(
+        `Duolingo returned 0 learned words (previously synced ${cache.knownDuolingoKeys.length}); skipped pruning Duolingo-tagged rows.`,
+      );
     }
 
     const { mergedEntries, sheetEntriesToWrite, diff, newDuolingoCount } =
@@ -396,7 +405,7 @@ export class SyncService {
         cache,
         settings,
         learningLanguage,
-        duolingoCheckSkipped,
+        duolingoCheckSkipped: effectiveCheckSkipped,
       });
 
     let sheetSynced = false;

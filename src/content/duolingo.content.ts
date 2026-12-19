@@ -54,17 +54,17 @@ export async function handleDuolingoContentMessage(
   const userId = jwtToken ? extractUserIdFromJwt(jwtToken) : null;
 
   if (request.type === 'DUOVOCAB_CHECK_AUTH') {
-    if (!userId) {
+    if (!userId || !jwtToken) {
       return {
         authenticated: false,
         reason: 'logged_out',
         message: 'Duolingo jwt_token cookie is missing or expired.',
       };
     }
-    return fetchUserAndCoursesDirect(userId, deps.fetchFn);
+    return fetchUserAndCoursesDirect(userId, deps.fetchFn, { jwtToken });
   }
 
-  if (!userId) {
+  if (!userId || !jwtToken) {
     return {
       authenticated: false,
       ok: false,
@@ -78,6 +78,7 @@ export async function handleDuolingoContentMessage(
       request.fromLanguage,
       request.learningLanguage,
       {
+        jwtToken,
         fetchFn: deps.fetchFn,
         sleep: deps.sleep,
         random: deps.random,
@@ -99,11 +100,13 @@ export async function handleDuolingoContentMessage(
 
     if (doc && pathname.includes('/practice-hub/words')) {
       const scraped = scrapePracticeHubDom(doc, request.fromLanguage, request.learningLanguage);
-      return {
-        ok: true,
-        lexemes: scraped,
-        source: 'dom',
-      };
+      if (scraped.length > 0) {
+        return {
+          ok: true,
+          lexemes: scraped,
+          source: 'dom',
+        };
+      }
     }
 
     return {

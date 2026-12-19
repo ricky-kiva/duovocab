@@ -39,6 +39,7 @@ export interface FetchOptions {
   readonly maxRetries?: number;
   readonly baseBackoffMs?: number;
   readonly timeoutMs?: number;
+  readonly jwtToken?: string;
   readonly signal?: AbortSignal;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly random?: () => number;
@@ -295,7 +296,7 @@ function parseDuolingoCourses(rawCourses: unknown): DuolingoCourse[] | null {
 export async function fetchUserAndCoursesDirect(
   userId: string,
   fetchFn?: typeof fetch,
-  opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+  opts?: { readonly timeoutMs?: number; readonly signal?: AbortSignal; readonly jwtToken?: string },
 ): Promise<DuolingoAuthResponse> {
   const cleanUserId = userId.trim();
   if (!cleanUserId) {
@@ -316,13 +317,23 @@ export async function fetchUserAndCoursesDirect(
   }
 
   const url = `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(cleanUserId)}?fields=id,username,courses,currentCourseId`;
+  const cleanJwt = opts?.jwtToken?.trim();
+  const requestInit: RequestInit = cleanJwt
+    ? {
+        credentials: 'include',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${cleanJwt}`,
+        },
+      }
+    : { credentials: 'include' };
 
   let response: Response;
   try {
     response = await fetchWithTimeout(
       fn,
       url,
-      { credentials: 'include' },
+      requestInit,
       opts?.timeoutMs,
       opts?.signal,
     );
@@ -427,6 +438,9 @@ function extractRawLexemesArray(body: Record<string, unknown>): readonly unknown
   if (Array.isArray(body.lexemes)) {
     return body.lexemes;
   }
+  if (Array.isArray(body.vocab)) {
+    return body.vocab;
+  }
   return null;
 }
 
@@ -519,12 +533,36 @@ export async function fetchCourseLexemesDirect(
   }
 
   const collected: DuolingoLexeme[] = [];
+  const cleanJwt = opts?.jwtToken?.trim();
   let offset = 0;
+  let method: 'GET' | 'POST' = 'GET';
+
+  const buildRequestInit = (reqMethod: 'GET' | 'POST'): RequestInit => {
+    const headers: Record<string, string> = {};
+    if (cleanJwt) {
+      headers.Accept = 'application/json';
+      headers.Authorization = `Bearer ${cleanJwt}`;
+    }
+    if (reqMethod === 'POST') {
+      headers.Accept = 'application/json';
+      headers['Content-Type'] = 'application/json';
+      return {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ lastTotalLexemeCount: 0, progressedSkills: [] }),
+      };
+    }
+    return Object.keys(headers).length > 0
+      ? { credentials: 'include', headers }
+      : { credentials: 'include' };
+  };
 
   for (let page = 0; page < MAX_PAGES_GUARD; page++) {
+    // Duolingo's learned-lexemes path orders {learningLanguage}/{fromLanguage} (e.g. /courses/ko/en/learned-lexemes).
     const url =
       `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(userId)}` +
-      `/courses/${encodeURIComponent(fromLanguage)}/${encodeURIComponent(learningLanguage)}` +
+      `/courses/${encodeURIComponent(learningLanguage)}/${encodeURIComponent(fromLanguage)}` +
       `/learned-lexemes?limit=${PAGE_LIMIT}&startIndex=${offset}&sortBy=ALPHABETICAL`;
 
     let response: Response | null = null;
@@ -532,10 +570,16 @@ export async function fetchCourseLexemesDirect(
       const candidate = await fetchWithTimeout(
         fetchFn,
         url,
-        { credentials: 'include' },
+        buildRequestInit(method),
         opts?.timeoutMs,
         opts?.signal,
       );
+
+      if (candidate.status === 405 && method === 'GET') {
+        method = 'POST';
+        attempt -= 1;
+        continue;
+      }
 
       if (candidate.status === 401 || candidate.status === 403) {
         throw new DuolingoAuthError(
@@ -826,7 +870,7 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
     return href.includes('/practice-hub/words');
   }
 
-  private async resolveUserIdFromCookies(): Promise<string | null> {
+  private async resolveAuthFromCookies(): Promise<{ userId: string; jwtToken: string } | null> {
     const cookiesApi = this.deps.cookiesApi ?? getDefaultCookiesApi();
     if (cookiesApi) {
       try {
@@ -834,7 +878,7 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
         if (cookie?.value) {
           const userId = extractUserIdFromJwt(cookie.value);
           if (userId) {
-            return userId;
+            return { userId, jwtToken: cookie.value.trim() };
           }
         }
       } catch {
@@ -846,7 +890,10 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
     if (doc) {
       const jwt = extractJwtFromCookieString(doc.cookie);
       if (jwt) {
-        return extractUserIdFromJwt(jwt);
+        const userId = extractUserIdFromJwt(jwt);
+        if (userId) {
+          return { userId, jwtToken: jwt };
+        }
       }
     }
 
@@ -909,9 +956,11 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
   }
 
   async checkAuthAndCourses(): Promise<DuolingoAuthResponse> {
-    const userId = await this.resolveUserIdFromCookies();
-    if (userId) {
-      return fetchUserAndCoursesDirect(userId, this.deps.fetchFn);
+    const auth = await this.resolveAuthFromCookies();
+    if (auth) {
+      return fetchUserAndCoursesDirect(auth.userId, this.deps.fetchFn, {
+        jwtToken: auth.jwtToken,
+      });
     }
 
     const tabResponse = await this.sendMessageToOpenDuolingoTab({ type: 'DUOVOCAB_CHECK_AUTH' });
@@ -931,10 +980,11 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
     learningLanguage: string,
     opts?: FetchOptions,
   ): Promise<DuolingoLexemesResponse> {
-    const userId = await this.resolveUserIdFromCookies();
-    if (userId) {
+    const auth = await this.resolveAuthFromCookies();
+    if (auth) {
       const mergedOpts: FetchOptions = {
         ...opts,
+        jwtToken: opts?.jwtToken ?? auth.jwtToken,
         fetchFn: opts?.fetchFn ?? this.deps.fetchFn,
         sleep: opts?.sleep ?? this.deps.sleep,
         random: opts?.random ?? this.deps.random,
@@ -942,7 +992,7 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
 
       try {
         const lexemes = await fetchCourseLexemesDirect(
-          userId,
+          auth.userId,
           fromLanguage,
           learningLanguage,
           mergedOpts,
@@ -964,11 +1014,13 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
         const doc = this.getDocument();
         if (doc && this.isPracticeHubWordsPage()) {
           const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
-          return {
-            ok: true,
-            lexemes: scraped,
-            source: 'dom',
-          };
+          if (scraped.length > 0) {
+            return {
+              ok: true,
+              lexemes: scraped,
+              source: 'dom',
+            };
+          }
         }
 
         const tabResponse = await this.sendMessageToOpenDuolingoTab({
