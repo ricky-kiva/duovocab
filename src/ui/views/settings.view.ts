@@ -1,6 +1,5 @@
 import {
   SettingsController,
-  type SettingsControllerDeps,
   type SettingsState,
 } from '../../controllers/settings.controller';
 import type { ControllerContext, TabView } from '../../controllers/types';
@@ -8,11 +7,84 @@ import type { ExportOptionConfig } from '../../models/settings';
 import type { ExportFormat } from '../../models/vocab';
 
 const FORMAT_LABELS: Readonly<Record<ExportFormat, string>> = {
-  apkg: 'APKG (Anki Package)',
-  csv: 'CSV (Comma-Separated)',
-  xlsx: 'XLSX (Excel)',
-  tsv: 'TSV (Tab-Separated)',
+  csv: 'CSV',
+  xlsx: 'XLSX',
+  apkg: 'APKG',
+  tsv: 'TSV',
 };
+
+interface AccordionHandle {
+  readonly id: string;
+  readonly section: HTMLElement;
+  readonly setExpanded: (expanded: boolean) => void;
+  readonly cleanup: () => void;
+}
+
+function createAccordionSection(
+  doc: Document,
+  config: {
+    readonly id: string;
+    readonly panelId: string;
+    readonly title: string;
+    readonly onToggle: (id: string, expanded: boolean) => void;
+  },
+): { readonly handle: AccordionHandle; readonly panel: HTMLElement } {
+  const section = doc.createElement('section');
+  section.className = 'panel-section accordion';
+  section.dataset.accordionId = config.id;
+
+  const heading = doc.createElement('h2');
+  heading.className = 'accordion-heading';
+
+  const trigger = doc.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'accordion-trigger';
+  trigger.setAttribute('aria-expanded', 'true');
+  trigger.setAttribute('aria-controls', config.panelId);
+
+  const titleSpan = doc.createElement('span');
+  titleSpan.className = 'accordion-title';
+  titleSpan.textContent = config.title;
+
+  const chevronSpan = doc.createElement('span');
+  chevronSpan.className = 'accordion-chevron';
+  chevronSpan.setAttribute('aria-hidden', 'true');
+  chevronSpan.textContent = '▾';
+
+  trigger.appendChild(titleSpan);
+  trigger.appendChild(chevronSpan);
+  heading.appendChild(trigger);
+
+  const panel = doc.createElement('div');
+  panel.id = config.panelId;
+  panel.className = 'accordion-panel';
+
+  section.appendChild(heading);
+  section.appendChild(panel);
+
+  const setExpanded = (expanded: boolean): void => {
+    trigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    panel.hidden = !expanded;
+    section.classList.toggle('is-collapsed', !expanded);
+  };
+
+  const onClick = (): void => {
+    const nextExpanded = trigger.getAttribute('aria-expanded') !== 'true';
+    setExpanded(nextExpanded);
+    config.onToggle(config.id, nextExpanded);
+  };
+  trigger.addEventListener('click', onClick);
+
+  return {
+    handle: {
+      id: config.id,
+      section,
+      setExpanded,
+      cleanup: () => trigger.removeEventListener('click', onClick),
+    },
+    panel,
+  };
+}
 
 function setElementVisible(el: HTMLElement, visible: boolean): void {
   el.hidden = !visible;
@@ -35,30 +107,28 @@ function areExportOptionsEqual(
 }
 
 export class SettingsView implements TabView {
+  private readonly ctx: ControllerContext;
   private readonly controller: SettingsController;
   private container: HTMLElement | null = null;
   private rootEl: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
   private cleanups: Array<() => void> = [];
   private mounted = false;
+  private mountGeneration = 0;
   private renderedExportOptions: ExportOptionConfig[] | null = null;
-  private renderedConnSignature: string | null = null;
 
   private statusBannerEl: HTMLElement | null = null;
   private chkSimplifyEl: HTMLInputElement | null = null;
   private chkDisableEl: HTMLInputElement | null = null;
   private inputAnkiDeckEl: HTMLInputElement | null = null;
   private exportListEl: HTMLUListElement | null = null;
-  private chkHideHomeEl: HTMLInputElement | null = null;
-  private settingsConnectionsEl: HTMLElement | null = null;
-  private inputClientIdEl: HTMLInputElement | null = null;
-  private redirectUrlEl: HTMLElement | null = null;
   private btnDisconnectGoogleEl: HTMLButtonElement | null = null;
   private btnDisconnectAnkiEl: HTMLButtonElement | null = null;
   private noAccountsEl: HTMLElement | null = null;
 
-  constructor(ctx: ControllerContext, deps: SettingsControllerDeps = {}) {
-    this.controller = new SettingsController(ctx, deps);
+  constructor(ctx: ControllerContext) {
+    this.ctx = ctx;
+    this.controller = new SettingsController(ctx);
   }
 
   getController(): SettingsController {
@@ -71,11 +141,19 @@ export class SettingsView implements TabView {
     const doc = container.ownerDocument;
     this.container = container;
     this.mounted = true;
+    const generation = ++this.mountGeneration;
+
+    const toggledAccordions = new Set<string>();
+    const accordions: AccordionHandle[] = [];
+    const onAccordionToggle = (id: string, expanded: boolean): void => {
+      toggledAccordions.add(id);
+      void this.ctx.storageRepo.setAccordionState(id, expanded).catch(() => undefined);
+    };
 
     const root = doc.createElement('div');
     root.className = 'settings-view';
 
-    // Status / feedback banner
+    // Status / feedback banner (outside accordions so feedback stays visible)
     const statusBanner = doc.createElement('div');
     statusBanner.id = 'settings-status-banner';
     statusBanner.className = 'banner';
@@ -84,14 +162,14 @@ export class SettingsView implements TabView {
     this.statusBannerEl = statusBanner;
     root.appendChild(statusBanner);
 
-    // 1. Romanization section
-    const romSection = doc.createElement('section');
-    romSection.className = 'panel-section';
-
-    const romHeading = doc.createElement('h2');
-    romHeading.className = 'section-heading-green';
-    romHeading.textContent = 'Romanization';
-    romSection.appendChild(romHeading);
+    // 1. Romanization accordion
+    const romAccordion = createAccordionSection(doc, {
+      id: 'settings.romanization',
+      panelId: 'accordion-settings-romanization',
+      title: 'Romanization',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(romAccordion.handle);
 
     const simplifyLabel = doc.createElement('label');
     simplifyLabel.className = 'toggle-row';
@@ -100,17 +178,11 @@ export class SettingsView implements TabView {
     chkSimplify.type = 'checkbox';
     chkSimplify.className = 'checkbox-input';
     const simplifyText = doc.createElement('span');
-    simplifyText.textContent = 'Simplify Korean romanization';
+    simplifyText.textContent = 'Simplify romanization';
     simplifyLabel.appendChild(chkSimplify);
     simplifyLabel.appendChild(simplifyText);
-    romSection.appendChild(simplifyLabel);
+    romAccordion.panel.appendChild(simplifyLabel);
     this.chkSimplifyEl = chkSimplify;
-
-    const simplifyNote = doc.createElement('p');
-    simplifyNote.className = 'hint-text';
-    simplifyNote.textContent =
-      'Takes effect on next Sanitize or Sync. Existing Sheet and Anki entries are not retroactively rewritten.';
-    romSection.appendChild(simplifyNote);
 
     const disableLabel = doc.createElement('label');
     disableLabel.className = 'toggle-row';
@@ -122,138 +194,75 @@ export class SettingsView implements TabView {
     disableText.textContent = 'Disable romanization';
     disableLabel.appendChild(chkDisable);
     disableLabel.appendChild(disableText);
-    romSection.appendChild(disableLabel);
+    romAccordion.panel.appendChild(disableLabel);
     this.chkDisableEl = chkDisable;
 
-    const disableNote = doc.createElement('p');
-    disableNote.className = 'hint-text';
-    disableNote.textContent =
-      'Words in Roman-script languages (such as Spanish, French, or German) omit romanization automatically.';
-    romSection.appendChild(disableNote);
+    const romNote = doc.createElement('p');
+    romNote.className = 'hint-text';
+    romNote.textContent = 'Applies on next Sanitize or Sync.';
+    romAccordion.panel.appendChild(romNote);
 
-    root.appendChild(romSection);
+    root.appendChild(romAccordion.handle.section);
 
-    // 2. Anki & Export Options section
-    const exportSection = doc.createElement('section');
-    exportSection.className = 'panel-section';
-
-    const exportHeading = doc.createElement('h2');
-    exportHeading.className = 'section-heading';
-    exportHeading.textContent = 'Anki & Export';
-    exportSection.appendChild(exportHeading);
+    // 2. Anki accordion
+    const ankiAccordion = createAccordionSection(doc, {
+      id: 'settings.anki',
+      panelId: 'accordion-settings-anki',
+      title: 'Anki',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(ankiAccordion.handle);
 
     const deckLabel = doc.createElement('label');
     deckLabel.className = 'field-label';
     deckLabel.htmlFor = 'input-anki-deck';
-    deckLabel.textContent = 'Anki Deck Title';
+    deckLabel.textContent = 'Deck title';
     const inputDeck = doc.createElement('input');
     inputDeck.id = 'input-anki-deck';
     inputDeck.type = 'text';
     inputDeck.className = 'text-input';
     inputDeck.placeholder = 'Duovocab';
     deckLabel.appendChild(inputDeck);
-    exportSection.appendChild(deckLabel);
+    ankiAccordion.panel.appendChild(deckLabel);
     this.inputAnkiDeckEl = inputDeck;
 
-    const exportListHeading = doc.createElement('h3');
-    exportListHeading.className = 'subsection-heading';
-    exportListHeading.textContent = 'Export Formats & Order';
-    exportSection.appendChild(exportListHeading);
+    const deckHint = doc.createElement('p');
+    deckHint.className = 'hint-text';
+    deckHint.textContent = 'Used for sync and APKG export.';
+    ankiAccordion.panel.appendChild(deckHint);
+
+    root.appendChild(ankiAccordion.handle.section);
+
+    // 3. Exports accordion
+    const exportAccordion = createAccordionSection(doc, {
+      id: 'settings.export',
+      panelId: 'accordion-settings-export',
+      title: 'Exports',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(exportAccordion.handle);
 
     const exportListHint = doc.createElement('p');
     exportListHint.className = 'hint-text';
-    exportListHint.textContent =
-      'Choose which export buttons appear on Home and reorder them. TSV is hidden by default.';
-    exportSection.appendChild(exportListHint);
+    exportListHint.textContent = 'Show and reorder Home export buttons.';
+    exportAccordion.panel.appendChild(exportListHint);
 
     const exportList = doc.createElement('ul');
     exportList.id = 'export-options-list';
     exportList.className = 'export-options-list';
-    exportSection.appendChild(exportList);
+    exportAccordion.panel.appendChild(exportList);
     this.exportListEl = exportList;
 
-    root.appendChild(exportSection);
+    root.appendChild(exportAccordion.handle.section);
 
-    // 3. Connections Display section
-    const connDisplaySection = doc.createElement('section');
-    connDisplaySection.className = 'panel-section';
-
-    const connDisplayHeading = doc.createElement('h2');
-    connDisplayHeading.className = 'section-heading';
-    connDisplayHeading.textContent = 'Connections Display';
-    connDisplaySection.appendChild(connDisplayHeading);
-
-    const hideHomeLabel = doc.createElement('label');
-    hideHomeLabel.className = 'toggle-row';
-    const chkHideHome = doc.createElement('input');
-    chkHideHome.id = 'chk-hide-home-connections';
-    chkHideHome.type = 'checkbox';
-    chkHideHome.className = 'checkbox-input';
-    const hideHomeText = doc.createElement('span');
-    hideHomeText.textContent = 'Hide connection buttons on Home';
-    hideHomeLabel.appendChild(chkHideHome);
-    hideHomeLabel.appendChild(hideHomeText);
-    connDisplaySection.appendChild(hideHomeLabel);
-    this.chkHideHomeEl = chkHideHome;
-
-    const settingsConnections = doc.createElement('div');
-    settingsConnections.id = 'settings-connections';
-    settingsConnections.className = 'btn-group-col';
-    setElementVisible(settingsConnections, false);
-    connDisplaySection.appendChild(settingsConnections);
-    this.settingsConnectionsEl = settingsConnections;
-
-    root.appendChild(connDisplaySection);
-
-    // 4. Google OAuth Configuration section
-    const oauthSection = doc.createElement('section');
-    oauthSection.className = 'panel-section';
-
-    const oauthHeading = doc.createElement('h2');
-    oauthHeading.className = 'section-heading';
-    oauthHeading.textContent = 'Google OAuth Configuration';
-    oauthSection.appendChild(oauthHeading);
-
-    const clientIdLabel = doc.createElement('label');
-    clientIdLabel.className = 'field-label';
-    clientIdLabel.htmlFor = 'input-google-client-id';
-    clientIdLabel.textContent = 'Google OAuth Client ID';
-    const inputClientId = doc.createElement('input');
-    inputClientId.id = 'input-google-client-id';
-    inputClientId.type = 'text';
-    inputClientId.className = 'text-input';
-    inputClientId.placeholder = 'Enter Google OAuth 2.0 Client ID';
-    clientIdLabel.appendChild(inputClientId);
-    oauthSection.appendChild(clientIdLabel);
-    this.inputClientIdEl = inputClientId;
-
-    const oauthNote = doc.createElement('p');
-    oauthNote.className = 'hint-text';
-    oauthNote.textContent =
-      'Used for implicit browser OAuth2 sign-in. No client secret is required or stored.';
-    oauthSection.appendChild(oauthNote);
-
-    const redirectLabel = doc.createElement('div');
-    redirectLabel.className = 'field-label';
-    redirectLabel.textContent = 'Authorized Redirect URL';
-    oauthSection.appendChild(redirectLabel);
-
-    const redirectBox = doc.createElement('div');
-    redirectBox.id = 'google-redirect-url';
-    redirectBox.className = 'redirect-url-box';
-    oauthSection.appendChild(redirectBox);
-    this.redirectUrlEl = redirectBox;
-
-    root.appendChild(oauthSection);
-
-    // 5. Account Management section
-    const accountSection = doc.createElement('section');
-    accountSection.className = 'panel-section';
-
-    const accountHeading = doc.createElement('h2');
-    accountHeading.className = 'section-heading';
-    accountHeading.textContent = 'Account Management';
-    accountSection.appendChild(accountHeading);
+    // 4. Accounts accordion
+    const accountsAccordion = createAccordionSection(doc, {
+      id: 'settings.accounts',
+      panelId: 'accordion-settings-accounts',
+      title: 'Accounts',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(accountsAccordion.handle);
 
     const accountActions = doc.createElement('div');
     accountActions.className = 'btn-group-col';
@@ -278,12 +287,12 @@ export class SettingsView implements TabView {
 
     const noAccounts = doc.createElement('p');
     noAccounts.className = 'hint-text';
-    noAccounts.textContent = 'No connected accounts.';
+    noAccounts.textContent = 'No accounts connected.';
     accountActions.appendChild(noAccounts);
     this.noAccountsEl = noAccounts;
 
-    accountSection.appendChild(accountActions);
-    root.appendChild(accountSection);
+    accountsAccordion.panel.appendChild(accountActions);
+    root.appendChild(accountsAccordion.handle.section);
 
     // Wire events
     const onSimplifyChange = (): void => {
@@ -294,12 +303,6 @@ export class SettingsView implements TabView {
     };
     const onDeckChange = (): void => {
       void this.controller.updateSetting({ ankiDeckTitle: inputDeck.value });
-    };
-    const onHideHomeChange = (): void => {
-      void this.controller.updateSetting({ hideHomeConnections: chkHideHome.checked });
-    };
-    const onClientIdChange = (): void => {
-      void this.controller.updateSetting({ googleClientId: inputClientId.value });
     };
     const onDisconnectGoogleClick = (): void => {
       void this.controller.disconnectGoogle();
@@ -338,44 +341,24 @@ export class SettingsView implements TabView {
         void this.controller.reorderExport(format, 'down');
       }
     };
-    const onSettingsConnectionsClick = (event: Event): void => {
-      const target = event.target;
-      if (!target || typeof (target as Element).closest !== 'function') {
-        return;
-      }
-      const button = (target as Element).closest('button') as HTMLButtonElement | null;
-      if (!button || !settingsConnections.contains(button)) {
-        return;
-      }
-      if (button.id === 'btn-settings-connect-google') {
-        void this.controller.connectGoogle();
-      } else if (button.id === 'btn-settings-connect-anki') {
-        void this.controller.connectAnki();
-      }
-    };
 
     chkSimplify.addEventListener('change', onSimplifyChange);
     chkDisable.addEventListener('change', onDisableChange);
     inputDeck.addEventListener('change', onDeckChange);
-    chkHideHome.addEventListener('change', onHideHomeChange);
-    inputClientId.addEventListener('change', onClientIdChange);
     btnDisconnectGoogle.addEventListener('click', onDisconnectGoogleClick);
     btnDisconnectAnki.addEventListener('click', onDisconnectAnkiClick);
     exportList.addEventListener('change', onExportListChange);
     exportList.addEventListener('click', onExportListClick);
-    settingsConnections.addEventListener('click', onSettingsConnectionsClick);
 
     this.cleanups = [
+      ...accordions.map((acc) => acc.cleanup),
       () => chkSimplify.removeEventListener('change', onSimplifyChange),
       () => chkDisable.removeEventListener('change', onDisableChange),
       () => inputDeck.removeEventListener('change', onDeckChange),
-      () => chkHideHome.removeEventListener('change', onHideHomeChange),
-      () => inputClientId.removeEventListener('change', onClientIdChange),
       () => btnDisconnectGoogle.removeEventListener('click', onDisconnectGoogleClick),
       () => btnDisconnectAnki.removeEventListener('click', onDisconnectAnkiClick),
       () => exportList.removeEventListener('change', onExportListChange),
       () => exportList.removeEventListener('click', onExportListClick),
-      () => settingsConnections.removeEventListener('click', onSettingsConnectionsClick),
     ];
 
     this.rootEl = root;
@@ -387,10 +370,27 @@ export class SettingsView implements TabView {
 
     this.renderState(this.controller.getState());
     void this.controller.init();
+
+    void this.ctx.storageRepo
+      .getAccordionStates()
+      .then((states) => {
+        if (!this.mounted || this.mountGeneration !== generation) {
+          return;
+        }
+        for (const acc of accordions) {
+          if (toggledAccordions.has(acc.id)) {
+            continue;
+          }
+          const persisted = states[acc.id];
+          acc.setExpanded(typeof persisted === 'boolean' ? persisted : true);
+        }
+      })
+      .catch(() => undefined);
   }
 
   unmount(): void {
     this.mounted = false;
+    this.mountGeneration++;
     if (this.unsubscribe) {
       this.unsubscribe();
       this.unsubscribe = null;
@@ -400,7 +400,6 @@ export class SettingsView implements TabView {
     }
     this.cleanups = [];
     this.renderedExportOptions = null;
-    this.renderedConnSignature = null;
     if (this.rootEl && this.rootEl.parentNode) {
       this.rootEl.parentNode.removeChild(this.rootEl);
     }
@@ -411,10 +410,6 @@ export class SettingsView implements TabView {
     this.chkDisableEl = null;
     this.inputAnkiDeckEl = null;
     this.exportListEl = null;
-    this.chkHideHomeEl = null;
-    this.settingsConnectionsEl = null;
-    this.inputClientIdEl = null;
-    this.redirectUrlEl = null;
     this.btnDisconnectGoogleEl = null;
     this.btnDisconnectAnkiEl = null;
     this.noAccountsEl = null;
@@ -453,21 +448,6 @@ export class SettingsView implements TabView {
 
     if (this.inputAnkiDeckEl) {
       this.inputAnkiDeckEl.value = state.settings.ankiDeckTitle;
-    }
-
-    if (this.chkHideHomeEl) {
-      this.chkHideHomeEl.checked = state.settings.hideHomeConnections;
-    }
-
-    if (this.inputClientIdEl) {
-      this.inputClientIdEl.value = state.settings.googleClientId ?? '';
-      this.inputClientIdEl.placeholder = state.defaultGoogleClientId
-        ? 'Using build default (override optional)'
-        : 'Enter Google OAuth 2.0 Client ID';
-    }
-
-    if (this.redirectUrlEl) {
-      this.redirectUrlEl.textContent = state.redirectUrl;
     }
 
     if (this.exportListEl && !areExportOptionsEqual(this.renderedExportOptions, state.settings.exportOptions)) {
@@ -584,45 +564,6 @@ export class SettingsView implements TabView {
       this.renderedExportOptions = options.map((o) => ({ ...o }));
     }
 
-    const connSignature = `${state.settings.hideHomeConnections}:${state.connections.googleSheetsConnected}:${state.connections.ankiConnectConnected}`;
-    if (this.settingsConnectionsEl && this.renderedConnSignature !== connSignature) {
-      this.renderedConnSignature = connSignature;
-      this.settingsConnectionsEl.replaceChildren();
-      if (state.settings.hideHomeConnections) {
-        setElementVisible(this.settingsConnectionsEl, true);
-
-        const hasDisconnectedGoogle = !state.connections.googleSheetsConnected;
-        const hasDisconnectedAnki = !state.connections.ankiConnectConnected;
-
-        if (hasDisconnectedGoogle) {
-          const btnGoogle = doc.createElement('button');
-          btnGoogle.id = 'btn-settings-connect-google';
-          btnGoogle.type = 'button';
-          btnGoogle.className = 'btn-secondary';
-          btnGoogle.textContent = 'Connect Google Sheets';
-          this.settingsConnectionsEl.appendChild(btnGoogle);
-        }
-
-        if (hasDisconnectedAnki) {
-          const btnAnki = doc.createElement('button');
-          btnAnki.id = 'btn-settings-connect-anki';
-          btnAnki.type = 'button';
-          btnAnki.className = 'btn-secondary';
-          btnAnki.textContent = 'Connect AnkiConnect';
-          this.settingsConnectionsEl.appendChild(btnAnki);
-        }
-
-        if (!hasDisconnectedGoogle && !hasDisconnectedAnki) {
-          const allConnectedNote = doc.createElement('p');
-          allConnectedNote.className = 'hint-text';
-          allConnectedNote.textContent = 'All services are connected.';
-          this.settingsConnectionsEl.appendChild(allConnectedNote);
-        }
-      } else {
-        setElementVisible(this.settingsConnectionsEl, false);
-      }
-    }
-
     const googleConnected = state.connections.googleSheetsConnected;
     const ankiConnected = state.connections.ankiConnectConnected;
 
@@ -640,9 +581,6 @@ export class SettingsView implements TabView {
   }
 }
 
-export function createSettingsView(
-  ctx: ControllerContext,
-  deps: SettingsControllerDeps = {},
-): TabView {
-  return new SettingsView(ctx, deps);
+export function createSettingsView(ctx: ControllerContext): TabView {
+  return new SettingsView(ctx);
 }

@@ -1,4 +1,8 @@
-import type { AppSettings, ConnectionState } from '../models/settings';
+import {
+  DEFAULT_GOOGLE_CLIENT_ID,
+  type AppSettings,
+  type ConnectionState,
+} from '../models/settings';
 import type { BackgroundGoogleAuthResponse, CourseSyncCache } from '../models/sync';
 import {
   computeEntryContentHash,
@@ -96,7 +100,6 @@ export type FileDownloader = (payload: DownloadFilePayload) => void | Promise<vo
 export interface SpreadsheetControllerDeps {
   readonly downloadFile?: FileDownloader;
   readonly now?: () => number;
-  readonly googleClientIdFallback?: string;
 }
 
 interface ResolvedCourseInfo {
@@ -171,21 +174,6 @@ function normalizeTagArray(tags: readonly string[], placeDuoFirst: boolean): str
   return ordered;
 }
 
-function getBuildGoogleClientId(): string {
-  try {
-    const env = (
-      import.meta as unknown as {
-        readonly env?: { readonly VITE_GOOGLE_CLIENT_ID?: string };
-      }
-    ).env;
-    return typeof env?.VITE_GOOGLE_CLIENT_ID === 'string'
-      ? env.VITE_GOOGLE_CLIENT_ID.trim()
-      : '';
-  } catch {
-    return '';
-  }
-}
-
 function hasSupportedImportExtension(filename: string): boolean {
   const lower = filename.trim().toLowerCase();
   return SUPPORTED_IMPORT_EXTENSIONS.some((ext) => lower.endsWith(ext));
@@ -195,7 +183,6 @@ export class SpreadsheetController {
   private readonly ctx: ControllerContext;
   private readonly downloadFile: FileDownloader;
   private readonly now: () => number;
-  private readonly googleClientIdFallback?: string;
   private readonly listeners = new Set<(state: SpreadsheetState) => void>();
 
   private state: SpreadsheetState = {
@@ -211,7 +198,6 @@ export class SpreadsheetController {
     this.ctx = ctx;
     this.downloadFile = deps.downloadFile ?? defaultDownloadFile;
     this.now = deps.now ?? (() => Date.now());
-    this.googleClientIdFallback = deps.googleClientIdFallback;
   }
 
   getState(): SpreadsheetState {
@@ -230,18 +216,6 @@ export class SpreadsheetController {
     for (const listener of this.listeners) {
       listener(this.state);
     }
-  }
-
-  private resolveGoogleClientId(settings: AppSettings): string {
-    const fromSettings = settings.googleClientId?.trim();
-    if (fromSettings) {
-      return fromSettings;
-    }
-    const fromOption = this.googleClientIdFallback?.trim();
-    if (fromOption) {
-      return fromOption;
-    }
-    return getBuildGoogleClientId();
   }
 
   private resolveCourseInfo(settings: AppSettings): ResolvedCourseInfo {
@@ -263,9 +237,10 @@ export class SpreadsheetController {
     };
   }
 
-  private async resolveValidAccessToken(
-    settings: AppSettings,
-  ): Promise<{ readonly accessToken: string; readonly connections: ConnectionState }> {
+  private async resolveValidAccessToken(): Promise<{
+    readonly accessToken: string;
+    readonly connections: ConnectionState;
+  }> {
     let conn = await this.ctx.storageRepo.getConnectionState();
     if (!conn.googleSheetsConnected) {
       throw new GoogleAuthError(
@@ -283,13 +258,12 @@ export class SpreadsheetController {
       return { accessToken: currentToken, connections: conn };
     }
 
-    const clientId = this.resolveGoogleClientId(settings);
     let authResponse: BackgroundGoogleAuthResponse | null = null;
     try {
       authResponse = await this.ctx.sendBackgroundMessage<BackgroundGoogleAuthResponse>({
         type: 'DUOVOCAB_GOOGLE_AUTH',
         interactive: false,
-        clientId,
+        clientId: DEFAULT_GOOGLE_CLIENT_ID,
       });
     } catch (err) {
       const cleared = await this.ctx.storageRepo.clearGoogleTokenOnly();
@@ -463,7 +437,7 @@ export class SpreadsheetController {
           });
         }
 
-        const { accessToken, connections } = await this.resolveValidAccessToken(settings);
+        const { accessToken, connections } = await this.resolveValidAccessToken();
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
         const entries = await this.readEntriesFromSheet(accessToken, meta, courseInfo);
 
@@ -531,7 +505,7 @@ export class SpreadsheetController {
 
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
-        const { accessToken, connections } = await this.resolveValidAccessToken(settings);
+        const { accessToken, connections } = await this.resolveValidAccessToken();
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
 
         const baseEntries = this.state.hasLoaded
@@ -684,7 +658,7 @@ export class SpreadsheetController {
 
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
-        const { accessToken, connections } = await this.resolveValidAccessToken(settings);
+        const { accessToken, connections } = await this.resolveValidAccessToken();
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
 
         const baseEntries = this.state.hasLoaded
@@ -774,7 +748,7 @@ export class SpreadsheetController {
       try {
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
-        const { accessToken, connections } = await this.resolveValidAccessToken(settings);
+        const { accessToken, connections } = await this.resolveValidAccessToken();
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
 
         const baseEntries = this.state.hasLoaded
@@ -862,7 +836,7 @@ export class SpreadsheetController {
       try {
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
-        const { accessToken, connections } = await this.resolveValidAccessToken(settings);
+        const { accessToken, connections } = await this.resolveValidAccessToken();
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
 
         const baseEntries = this.state.hasLoaded
@@ -958,7 +932,7 @@ export class SpreadsheetController {
 
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
-        const { accessToken, connections } = await this.resolveValidAccessToken(settings);
+        const { accessToken, connections } = await this.resolveValidAccessToken();
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
 
         const baseEntries = this.state.hasLoaded

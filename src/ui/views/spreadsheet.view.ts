@@ -24,13 +24,89 @@ function isSafeHttpsUrl(raw: string | undefined): raw is string {
   }
 }
 
+interface AccordionHandle {
+  readonly id: string;
+  readonly section: HTMLElement;
+  readonly setExpanded: (expanded: boolean) => void;
+  readonly cleanup: () => void;
+}
+
+function createAccordionSection(
+  doc: Document,
+  config: {
+    readonly id: string;
+    readonly panelId: string;
+    readonly title: string;
+    readonly onToggle: (id: string, expanded: boolean) => void;
+  },
+): { readonly handle: AccordionHandle; readonly panel: HTMLElement } {
+  const section = doc.createElement('section');
+  section.className = 'panel-section accordion';
+  section.dataset.accordionId = config.id;
+
+  const heading = doc.createElement('h2');
+  heading.className = 'accordion-heading';
+
+  const trigger = doc.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'accordion-trigger';
+  trigger.setAttribute('aria-expanded', 'true');
+  trigger.setAttribute('aria-controls', config.panelId);
+
+  const titleSpan = doc.createElement('span');
+  titleSpan.className = 'accordion-title';
+  titleSpan.textContent = config.title;
+
+  const chevronSpan = doc.createElement('span');
+  chevronSpan.className = 'accordion-chevron';
+  chevronSpan.setAttribute('aria-hidden', 'true');
+  chevronSpan.textContent = '▾';
+
+  trigger.appendChild(titleSpan);
+  trigger.appendChild(chevronSpan);
+  heading.appendChild(trigger);
+
+  const panel = doc.createElement('div');
+  panel.id = config.panelId;
+  panel.className = 'accordion-panel';
+
+  section.appendChild(heading);
+  section.appendChild(panel);
+
+  const setExpanded = (expanded: boolean): void => {
+    trigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    panel.hidden = !expanded;
+    section.classList.toggle('is-collapsed', !expanded);
+  };
+
+  const onClick = (): void => {
+    const nextExpanded = trigger.getAttribute('aria-expanded') !== 'true';
+    setExpanded(nextExpanded);
+    config.onToggle(config.id, nextExpanded);
+  };
+  trigger.addEventListener('click', onClick);
+
+  return {
+    handle: {
+      id: config.id,
+      section,
+      setExpanded,
+      cleanup: () => trigger.removeEventListener('click', onClick),
+    },
+    panel,
+  };
+}
+
 export class SpreadsheetView implements TabView {
+  private readonly ctx: ControllerContext;
   readonly controller: SpreadsheetController;
   private container: HTMLElement | null = null;
   private rootEl: HTMLElement | null = null;
   private unsubscribe: (() => void) | null = null;
   private cleanups: Array<() => void> = [];
   private initialLoadPromise: Promise<void> | null = null;
+  private mounted = false;
+  private mountGeneration = 0;
 
   private sanitizeBtn: HTMLButtonElement | null = null;
   private fillRomBtn: HTMLButtonElement | null = null;
@@ -54,6 +130,7 @@ export class SpreadsheetView implements TabView {
   private lastHeaderDisableRomanization: boolean | null = null;
 
   constructor(ctx: ControllerContext, deps: SpreadsheetViewDeps = {}) {
+    this.ctx = ctx;
     this.controller = deps.controller ?? new SpreadsheetController(ctx, deps);
   }
 
@@ -64,18 +141,28 @@ export class SpreadsheetView implements TabView {
   mount(container: HTMLElement): void {
     this.unmount();
     this.container = container;
+    this.mounted = true;
+    const generation = ++this.mountGeneration;
     const doc = container.ownerDocument ?? document;
+
+    const toggledAccordions = new Set<string>();
+    const accordions: AccordionHandle[] = [];
+    const onAccordionToggle = (id: string, expanded: boolean): void => {
+      toggledAccordions.add(id);
+      void this.ctx.storageRepo.setAccordionState(id, expanded).catch(() => undefined);
+    };
 
     const root = doc.createElement('div');
     root.className = 'spreadsheet-view';
 
-    // 1. Actions section
-    const actionsSection = doc.createElement('section');
-    actionsSection.className = 'panel-section';
-
-    const heading = doc.createElement('h2');
-    heading.className = 'section-heading';
-    heading.textContent = 'Spreadsheet';
+    // 1. Actions accordion
+    const actionsAccordion = createAccordionSection(doc, {
+      id: 'spreadsheet.actions',
+      panelId: 'accordion-spreadsheet-actions',
+      title: 'Actions',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(actionsAccordion.handle);
 
     const toolbar = doc.createElement('div');
     toolbar.className = 'spreadsheet-toolbar';
@@ -94,16 +181,16 @@ export class SpreadsheetView implements TabView {
 
     toolbar.appendChild(sanitizeBtn);
     toolbar.appendChild(fillRomBtn);
-    actionsSection.appendChild(heading);
-    actionsSection.appendChild(toolbar);
+    actionsAccordion.panel.appendChild(toolbar);
 
-    // 2. Import section + template download mini notice
-    const importSection = doc.createElement('section');
-    importSection.className = 'panel-section';
-
-    const importHeading = doc.createElement('h3');
-    importHeading.className = 'subsection-heading';
-    importHeading.textContent = 'Import Vocabulary';
+    // 2. Import accordion + template download mini notice
+    const importAccordion = createAccordionSection(doc, {
+      id: 'spreadsheet.import',
+      panelId: 'accordion-spreadsheet-import',
+      title: 'Import',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(importAccordion.handle);
 
     const importLabel = doc.createElement('label');
     importLabel.className = 'field-label';
@@ -119,7 +206,7 @@ export class SpreadsheetView implements TabView {
     const templateNotice = doc.createElement('div');
     templateNotice.className = 'caption-text';
     const templatePrefix = doc.createElement('span');
-    templatePrefix.textContent = 'Need the expected columns? ';
+    templatePrefix.textContent = 'Template: ';
     const downloadTemplateBtn = doc.createElement('button');
     downloadTemplateBtn.id = 'btn-download-template';
     downloadTemplateBtn.type = 'button';
@@ -128,17 +215,17 @@ export class SpreadsheetView implements TabView {
     templateNotice.appendChild(templatePrefix);
     templateNotice.appendChild(downloadTemplateBtn);
 
-    importSection.appendChild(importHeading);
-    importSection.appendChild(importLabel);
-    importSection.appendChild(templateNotice);
+    importAccordion.panel.appendChild(importLabel);
+    importAccordion.panel.appendChild(templateNotice);
 
-    // 3. Bulk Tagging section
-    const bulkSection = doc.createElement('section');
-    bulkSection.className = 'panel-section';
-
-    const bulkHeading = doc.createElement('h3');
-    bulkHeading.className = 'subsection-heading';
-    bulkHeading.textContent = 'Bulk Tagging';
+    // 3. Bulk Tagging accordion
+    const bulkAccordion = createAccordionSection(doc, {
+      id: 'spreadsheet.bulkTag',
+      panelId: 'accordion-spreadsheet-bulk-tag',
+      title: 'Bulk Tagging',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(bulkAccordion.handle);
 
     const bulkForm = doc.createElement('form');
     bulkForm.id = 'bulk-tag-form';
@@ -205,10 +292,9 @@ export class SpreadsheetView implements TabView {
     bulkForm.appendChild(endLabel);
     bulkForm.appendChild(bulkSubmitBtn);
 
-    bulkSection.appendChild(bulkHeading);
-    bulkSection.appendChild(bulkForm);
+    bulkAccordion.panel.appendChild(bulkForm);
 
-    // 4. Status / Warning / Error Banner
+    // 4. Status / Warning / Error Banner (outside accordions so feedback stays visible)
     const bannerEl = doc.createElement('div');
     bannerEl.id = 'spreadsheet-banner';
     bannerEl.className = 'banner is-hidden';
@@ -216,9 +302,14 @@ export class SpreadsheetView implements TabView {
     bannerEl.setAttribute('aria-live', 'polite');
     bannerEl.hidden = true;
 
-    // 5. Table section
-    const tableSection = doc.createElement('section');
-    tableSection.className = 'panel-section';
+    // 5. Entries table accordion
+    const entriesAccordion = createAccordionSection(doc, {
+      id: 'spreadsheet.entries',
+      panelId: 'accordion-spreadsheet-entries',
+      title: 'Entries',
+      onToggle: onAccordionToggle,
+    });
+    accordions.push(entriesAccordion.handle);
 
     const tableHeaderRow = doc.createElement('div');
     tableHeaderRow.className = 'btn-group-row';
@@ -255,14 +346,14 @@ export class SpreadsheetView implements TabView {
     tableEl.appendChild(tbody);
     tableWrap.appendChild(tableEl);
 
-    tableSection.appendChild(tableHeaderRow);
-    tableSection.appendChild(tableWrap);
+    entriesAccordion.panel.appendChild(tableHeaderRow);
+    entriesAccordion.panel.appendChild(tableWrap);
 
-    root.appendChild(actionsSection);
-    root.appendChild(importSection);
-    root.appendChild(bulkSection);
+    root.appendChild(actionsAccordion.handle.section);
+    root.appendChild(importAccordion.handle.section);
+    root.appendChild(bulkAccordion.handle.section);
     root.appendChild(bannerEl);
-    root.appendChild(tableSection);
+    root.appendChild(entriesAccordion.handle.section);
 
     this.rootEl = root;
     this.sanitizeBtn = sanitizeBtn;
@@ -364,6 +455,7 @@ export class SpreadsheetView implements TabView {
     tbody.addEventListener('change', onTbodyChange);
 
     this.cleanups = [
+      ...accordions.map((acc) => acc.cleanup),
       () => sanitizeBtn.removeEventListener('click', onSanitizeClick),
       () => fillRomBtn.removeEventListener('click', onFillRomClick),
       () => downloadTemplateBtn.removeEventListener('click', onDownloadTemplateClick),
@@ -379,9 +471,27 @@ export class SpreadsheetView implements TabView {
     container.appendChild(root);
     this.render(this.controller.getState());
     this.initialLoadPromise = this.controller.loadRows().then(() => undefined);
+
+    void this.ctx.storageRepo
+      .getAccordionStates()
+      .then((states) => {
+        if (!this.mounted || this.mountGeneration !== generation) {
+          return;
+        }
+        for (const acc of accordions) {
+          if (toggledAccordions.has(acc.id)) {
+            continue;
+          }
+          const persisted = states[acc.id];
+          acc.setExpanded(typeof persisted === 'boolean' ? persisted : true);
+        }
+      })
+      .catch(() => undefined);
   }
 
   unmount(): void {
+    this.mounted = false;
+    this.mountGeneration++;
     if (this.unsubscribe) {
       this.unsubscribe();
       this.unsubscribe = null;
