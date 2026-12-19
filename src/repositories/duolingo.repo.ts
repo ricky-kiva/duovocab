@@ -581,17 +581,32 @@ function collectCourseProgressedSkills(
           if (!isRecord(level)) {
             continue;
           }
-          const finishedLevels = toNonNegativeInt(level.finishedLevels);
+          const clientData = isRecord(level.pathLevelClientData)
+            ? level.pathLevelClientData
+            : null;
+          const metadata = isRecord(level.pathLevelMetadata) ? level.pathLevelMetadata : null;
+
+          const explicitFinishedLevels = toNonNegativeInt(level.finishedLevels);
+          const stateText =
+            typeof level.state === 'string'
+              ? level.state.trim().toLowerCase()
+              : typeof metadata?.nodeState === 'string'
+                ? metadata.nodeState.trim().toLowerCase()
+                : '';
+          const isCompletedState =
+            stateText === 'passed' || stateText === 'completed' || stateText === 'finished';
+          const finishedLevels =
+            explicitFinishedLevels > 0
+              ? explicitFinishedLevels
+              : isCompletedState
+                ? toNonNegativeInt(clientData?.crownLevelIndex ?? metadata?.crownLevelIndex) + 1
+                : 0;
           const finishedSessions = toNonNegativeInt(
             level.finishedSessions ?? level.finishedLessons,
           );
           if (finishedLevels <= 0 && finishedSessions <= 0) {
             continue;
           }
-          const clientData = isRecord(level.pathLevelClientData)
-            ? level.pathLevelClientData
-            : null;
-          const metadata = isRecord(level.pathLevelMetadata) ? level.pathLevelMetadata : null;
 
           recordProgressedSkill(
             target,
@@ -1354,8 +1369,16 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
           userId: auth.userId,
           jwtToken: auth.jwtToken,
         });
-        if (isDuolingoLexemesResponse(sameOriginTabResponse) && sameOriginTabResponse.ok) {
-          return sameOriginTabResponse;
+        if (isDuolingoLexemesResponse(sameOriginTabResponse)) {
+          if (sameOriginTabResponse.ok) {
+            return sameOriginTabResponse;
+          }
+          if (
+            sameOriginTabResponse.authenticated &&
+            sameOriginTabResponse.error.includes('does not match your active Duolingo course')
+          ) {
+            return sameOriginTabResponse;
+          }
         }
       }
 

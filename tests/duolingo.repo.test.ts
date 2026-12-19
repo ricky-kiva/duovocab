@@ -487,6 +487,78 @@ describe('fetchCourseLexemesDirect', () => {
     ]);
   });
 
+  it('parses real Duolingo pathSectioned level with state: "passed", crownLevelIndex: 0, finishedSessions: 4 (no finishedLevels field)', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          currentCourseId: 'DUOLINGO_KO_EN',
+          courses: [{ id: 'DUOLINGO_KO_EN', fromLanguage: 'en', learningLanguage: 'ko' }],
+          currentCourse: {
+            pathSectioned: [
+              {
+                index: 0,
+                units: [
+                  {
+                    unitIndex: 0,
+                    levels: [
+                      {
+                        id: 'c3b0e6863e347703895bef197ab70f5b',
+                        state: 'passed',
+                        finishedSessions: 4,
+                        pathLevelMetadata: {
+                          skillId: '4f2884e0b049495c83ea7e7bf323e956',
+                          crownLevelIndex: 0,
+                          nodeState: 'passed',
+                        },
+                        pathLevelClientData: {
+                          skillId: '4f2884e0b049495c83ea7e7bf323e956',
+                          crownLevelIndex: 0,
+                        },
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '하얀색', translations: ['white'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      );
+
+    const lexemes = await fetchCourseLexemesDirect('1299751520', 'en', 'ko', {
+      fetchFn: fetchMock,
+      jwtToken: jwt,
+    });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      'https://www.duolingo.com/2017-06-30/users/1299751520/courses/ko/en/learned-lexemes?limit=50&startIndex=0&sortBy=LEARNED_DATE',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          lastTotalLexemeCount: 0,
+          progressedSkills: [
+            {
+              finishedLevels: 1,
+              finishedSessions: 4,
+              skillId: { id: '4f2884e0b049495c83ea7e7bf323e956' },
+            },
+          ],
+        }),
+      }),
+    );
+    expect(lexemes).toEqual([
+      { word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' },
+    ]);
+  });
+
   it('falls back to GET when POST learned-lexemes returns HTTP 405', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()
