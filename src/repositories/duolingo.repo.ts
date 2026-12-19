@@ -6,6 +6,8 @@ export type DuolingoContentRequest =
       readonly type: 'DUOVOCAB_FETCH_LEXEMES';
       readonly fromLanguage: string;
       readonly learningLanguage: string;
+      readonly userId?: string;
+      readonly jwtToken?: string;
     };
 
 export type DuolingoAuthResponse =
@@ -1170,7 +1172,17 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
           continue;
         }
         try {
-          const response = await tabsApi.sendMessage(tab.id, request);
+          const outboundRequest: DuolingoContentRequest =
+            request.type === 'DUOVOCAB_FETCH_LEXEMES' &&
+            request.jwtToken &&
+            !(tab.url ?? '').startsWith(`${DUOLINGO_ORIGIN}/`)
+              ? {
+                  type: 'DUOVOCAB_FETCH_LEXEMES',
+                  fromLanguage: request.fromLanguage,
+                  learningLanguage: request.learningLanguage,
+                }
+              : request;
+          const response = await tabsApi.sendMessage(tab.id, outboundRequest);
           if (response === undefined || response === null) {
             continue;
           }
@@ -1225,6 +1237,22 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
   ): Promise<DuolingoLexemesResponse> {
     const auth = await this.resolveAuthFromCookies();
     if (auth) {
+      // Prefer an open same-origin duolingo.com tab when available so POST requests carry
+      // Origin: https://www.duolingo.com (avoiding cross-origin 403 CSRF rejections in SW fetch).
+      const canUseTabFirst = !opts?.fetchFn;
+      if (canUseTabFirst) {
+        const sameOriginTabResponse = await this.sendMessageToOpenDuolingoTab({
+          type: 'DUOVOCAB_FETCH_LEXEMES',
+          fromLanguage,
+          learningLanguage,
+          userId: auth.userId,
+          jwtToken: auth.jwtToken,
+        });
+        if (isDuolingoLexemesResponse(sameOriginTabResponse) && sameOriginTabResponse.ok) {
+          return sameOriginTabResponse;
+        }
+      }
+
       const mergedOpts: FetchOptions = {
         ...opts,
         jwtToken: opts?.jwtToken ?? auth.jwtToken,
@@ -1252,13 +1280,21 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
               };
             }
           }
-          const tabResponse = await this.sendMessageToOpenDuolingoTab({
-            type: 'DUOVOCAB_FETCH_LEXEMES',
-            fromLanguage,
-            learningLanguage,
-          });
-          if (isDuolingoLexemesResponse(tabResponse) && tabResponse.ok && tabResponse.lexemes.length > 0) {
-            return tabResponse;
+          if (!canUseTabFirst) {
+            const tabResponse = await this.sendMessageToOpenDuolingoTab({
+              type: 'DUOVOCAB_FETCH_LEXEMES',
+              fromLanguage,
+              learningLanguage,
+              userId: auth.userId,
+              jwtToken: auth.jwtToken,
+            });
+            if (
+              isDuolingoLexemesResponse(tabResponse) &&
+              tabResponse.ok &&
+              tabResponse.lexemes.length > 0
+            ) {
+              return tabResponse;
+            }
           }
         }
         return {
@@ -1268,6 +1304,18 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
         };
       } catch (err) {
         if (err instanceof DuolingoAuthError) {
+          if (!canUseTabFirst) {
+            const tabResponse = await this.sendMessageToOpenDuolingoTab({
+              type: 'DUOVOCAB_FETCH_LEXEMES',
+              fromLanguage,
+              learningLanguage,
+              userId: auth.userId,
+              jwtToken: auth.jwtToken,
+            });
+            if (isDuolingoLexemesResponse(tabResponse) && tabResponse.ok) {
+              return tabResponse;
+            }
+          }
           return {
             ok: false,
             authenticated: false,
@@ -1291,6 +1339,8 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
           type: 'DUOVOCAB_FETCH_LEXEMES',
           fromLanguage,
           learningLanguage,
+          userId: auth.userId,
+          jwtToken: auth.jwtToken,
         });
         if (isDuolingoLexemesResponse(tabResponse) && (tabResponse.ok || !tabResponse.authenticated)) {
           return tabResponse;

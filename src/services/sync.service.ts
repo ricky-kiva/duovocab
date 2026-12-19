@@ -308,6 +308,7 @@ export interface SyncParams {
   readonly settings: AppSettings;
   readonly connections: ConnectionState;
   readonly duolingoCheckSkipped?: boolean;
+  readonly duolingoSkipReason?: string;
 }
 
 export class SyncService {
@@ -332,6 +333,7 @@ export class SyncService {
       settings,
       connections,
       duolingoCheckSkipped = false,
+      duolingoSkipReason,
     } = params;
 
     const cache = await this.deps.storageRepo.getCourseSyncCache(courseKey);
@@ -391,7 +393,12 @@ export class SyncService {
     const effectiveCheckSkipped = duolingoCheckSkipped || isSuspiciousEmptyFetch;
     const isDuoSkipped = effectiveCheckSkipped && duolingoLexemes.length === 0;
     if (duolingoCheckSkipped && duolingoLexemes.length === 0) {
-      warnings.push(LOGGED_OUT_SYNC_WARNING);
+      const cleanReason = duolingoSkipReason?.trim();
+      warnings.push(
+        cleanReason
+          ? `Duolingo session is logged out or unavailable (${cleanReason}); skipped pruning Duolingo-tagged rows.`
+          : LOGGED_OUT_SYNC_WARNING,
+      );
     } else if (isSuspiciousEmptyFetch) {
       warnings.push(
         `Duolingo returned 0 learned words (previously synced ${cache.knownDuolingoKeys.length}); skipped pruning Duolingo-tagged rows.`,

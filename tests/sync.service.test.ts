@@ -802,6 +802,41 @@ describe('sync.service', () => {
       expect(savedCache.knownDuolingoKeys).toEqual(['여우']);
     });
 
+    it('includes duolingoSkipReason in warning when provided', async () => {
+      const storageRepo = createMemoryStorageRepo({
+        'duovocab_course_cache:en->ko': {
+          courseKey: 'en->ko',
+          knownDuolingoKeys: ['여우'],
+          syncedNoteHashes: {},
+          syncedNoteIds: {},
+        },
+      });
+      const { repo: sheetsRepo } = createMockSheetsRepo([
+        { word: '여우', translation: 'fox', romanization: 'yeou', tags: 'duo' },
+      ]);
+      const syncService = new SyncService({
+        storageRepo,
+        sheetsRepo,
+        ankiRepo: createMockAnkiRepo(),
+      });
+
+      const result = await syncService.sync({
+        courseKey: 'en->ko',
+        learningLanguage: 'ko',
+        duolingoLexemes: [],
+        duolingoCheckSkipped: true,
+        duolingoSkipReason: 'Duolingo session unauthorized (HTTP 403).',
+        settings: DEFAULT_APP_SETTINGS,
+        connections: {
+          ...baseConnections,
+          ankiConnectConnected: false,
+        },
+      });
+
+      expect(result.warnings).toHaveLength(1);
+      expect(result.warnings[0]).toContain('HTTP 403');
+    });
+
     it('clears stale Google token and rethrows GoogleAuthError(401)', async () => {
       const storageRepo = createMemoryStorageRepo({
         duovocab_connections: {

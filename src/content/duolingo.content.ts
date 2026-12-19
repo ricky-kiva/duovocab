@@ -50,19 +50,33 @@ export async function handleDuolingoContentMessage(
     deps.pathname ??
     (typeof window !== 'undefined' && window.location ? window.location.pathname : '');
 
-  const jwtToken = extractJwtFromCookieString(cookieHeader);
-  const userId = jwtToken ? extractUserIdFromJwt(jwtToken) : null;
+  const cookieJwtToken = extractJwtFromCookieString(cookieHeader);
+  const cookieUserId = cookieJwtToken ? extractUserIdFromJwt(cookieJwtToken) : null;
 
   if (request.type === 'DUOVOCAB_CHECK_AUTH') {
-    if (!userId || !jwtToken) {
+    if (!cookieUserId || !cookieJwtToken) {
       return {
         authenticated: false,
         reason: 'logged_out',
         message: 'Duolingo jwt_token cookie is missing or expired.',
       };
     }
-    return fetchUserAndCoursesDirect(userId, deps.fetchFn, { jwtToken });
+    return fetchUserAndCoursesDirect(cookieUserId, deps.fetchFn, { jwtToken: cookieJwtToken });
   }
+
+  const forwardedJwt =
+    typeof request.jwtToken === 'string' && request.jwtToken.trim().length > 0
+      ? request.jwtToken.trim()
+      : null;
+  const forwardedUserId =
+    typeof request.userId === 'string' && request.userId.trim().length > 0
+      ? request.userId.trim()
+      : forwardedJwt
+        ? extractUserIdFromJwt(forwardedJwt)
+        : null;
+
+  const jwtToken = cookieJwtToken ?? forwardedJwt;
+  const userId = cookieUserId ?? forwardedUserId;
 
   if (!userId || !jwtToken) {
     return {

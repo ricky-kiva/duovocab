@@ -2,6 +2,7 @@ import { DEFAULT_GOOGLE_CLIENT_ID } from '../models/settings';
 import type { BackgroundGoogleAuthResponse, BackgroundRequest } from '../models/sync';
 import {
   DefaultDuolingoRepository,
+  DuolingoAuthError,
   type DuolingoAuthResponse,
   type DuolingoLexemesResponse,
   type DuolingoRepository,
@@ -312,7 +313,7 @@ export async function handleBackgroundRequest(
   } catch (err) {
     return {
       ok: false,
-      authenticated: false,
+      authenticated: !(err instanceof DuolingoAuthError),
       error: err instanceof Error ? err.message : String(err),
     };
   }

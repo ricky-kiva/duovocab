@@ -1018,6 +1018,78 @@ describe('duolingo.content.ts bridge', () => {
     });
   });
 
+  it('uses an open duolingo.com tab content script first for same-origin POST, forwarding auth for HttpOnly cookies', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi.fn<typeof fetch>();
+    const tabsSendMessage = vi.fn().mockResolvedValue({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+
+    const repo = new DefaultDuolingoRepository({
+      fetchFn: fetchMock,
+      locationHref: 'chrome-extension://id/popup.html',
+      cookiesApi: {
+        get: vi.fn().mockResolvedValue({ value: jwt }),
+      },
+      tabsApi: {
+        query: vi.fn().mockResolvedValue([{ id: 42, url: 'https://www.duolingo.com/learn' }]),
+        sendMessage: tabsSendMessage,
+      },
+    });
+
+    const result = await repo.fetchLearnedLexemes('en', 'ko');
+    expect(result).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+    expect(tabsSendMessage).toHaveBeenCalledWith(42, {
+      type: 'DUOVOCAB_FETCH_LEXEMES',
+      fromLanguage: 'en',
+      learningLanguage: 'ko',
+      userId: '1299751520',
+      jwtToken: jwt,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('handles DUOVOCAB_FETCH_LEXEMES with forwarded userId/jwtToken when document.cookie lacks HttpOnly jwt_token', async () => {
+    const jwt = createFakeJwt({ sub: '1299751520' });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          learnedLexemes: [{ text: '하얀색', translations: ['white'] }],
+          pagination: { totalLexemes: 1, nextStartIndex: null },
+        }),
+      );
+
+    const response = await handleDuolingoContentMessage(
+      {
+        type: 'DUOVOCAB_FETCH_LEXEMES',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+        userId: '1299751520',
+        jwtToken: jwt,
+      },
+      {
+        cookieHeader: '',
+        fetchFn: fetchMock,
+        doc: document,
+        pathname: '/learn',
+      },
+    );
+
+    expect(response).toEqual({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '하얀색', translation: 'white', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+  });
+
   it('returns API error instead of empty DOM success when API returns HTTP 404 and /practice-hub/words DOM yields 0 words', async () => {
     const jwt = createFakeJwt({ sub: '321' });
     const fetchMock = vi
