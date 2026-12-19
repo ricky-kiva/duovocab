@@ -672,9 +672,36 @@ describe('SpreadsheetView DOM', () => {
     expect(sanitizeBtn.classList.contains('btn-primary')).toBe(true);
     expect(fillRomBtn).not.toBeNull();
     expect(fillRomBtn.classList.contains('btn-secondary')).toBe(true);
+    expect(sanitizeBtn.parentElement?.classList.contains('spreadsheet-actions-row')).toBe(true);
+    expect(fillRomBtn.parentElement).toBe(sanitizeBtn.parentElement);
+
     expect(importInput).not.toBeNull();
     expect(importInput.accept).toBe('.csv,.tsv,.xlsx,.xls');
+    expect(importInput.classList.contains('file-input-visually-hidden')).toBe(true);
+    const filePickerRow = importInput.closest('.file-picker-row') as HTMLElement;
+    expect(filePickerRow).not.toBeNull();
+    const filePickerBtn = importInput.nextElementSibling as HTMLLabelElement;
+    expect(filePickerBtn.tagName).toBe('LABEL');
+    expect(filePickerBtn.htmlFor).toBe('input-import-file');
+    expect(filePickerBtn.textContent).toBe('Choose File');
+    expect(filePickerBtn.classList.contains('file-picker-btn')).toBe(true);
+    expect(filePickerBtn.classList.contains('btn-secondary')).toBe(true);
+    const fileExts = filePickerRow.querySelector('.file-picker-exts') as HTMLElement;
+    expect(fileExts.textContent).toBe('.csv, .tsv, .xlsx, .xls');
+    const importSection = container.querySelector('section[data-accordion-id="spreadsheet.import"]')!;
+    expect(importSection.querySelector('p')).toBeNull();
+
     expect(downloadTemplateBtn).not.toBeNull();
+    expect(downloadTemplateBtn.textContent).toBe('Download template (.csv)');
+    expect(downloadTemplateBtn.classList.contains('inline-action-btn')).toBe(true);
+    expect(downloadTemplateBtn.classList.contains('template-download-link')).toBe(true);
+    expect(downloadTemplateBtn.classList.contains('btn-secondary')).toBe(false);
+
+    const metaRow = container.querySelector('.spreadsheet-meta-row') as HTMLElement;
+    expect(metaRow).not.toBeNull();
+    expect(metaRow.querySelector('#spreadsheet-summary')).not.toBeNull();
+    expect(metaRow.querySelector('#link-open-sheet')).not.toBeNull();
+
     expect(bulkForm).not.toBeNull();
     expect(table).not.toBeNull();
 
