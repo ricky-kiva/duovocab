@@ -28,6 +28,7 @@ export type DuolingoLexemesResponse =
       readonly ok: true;
       readonly lexemes: readonly DuolingoLexeme[];
       readonly source: 'api' | 'dom';
+      readonly warning?: string;
     }
   | {
       readonly ok: false;
@@ -565,10 +566,15 @@ function collectCourseProgressedSkills(
 ): void {
   if (Array.isArray(course.pathSectioned)) {
     for (const section of course.pathSectioned) {
-      if (!isRecord(section) || !Array.isArray(section.units)) {
+      if (!isRecord(section)) {
         continue;
       }
-      for (const unit of section.units) {
+      const units = Array.isArray(section.units)
+        ? section.units
+        : Array.isArray(section.levels)
+          ? [section]
+          : [];
+      for (const unit of units) {
         if (!isRecord(unit) || !Array.isArray(unit.levels)) {
           continue;
         }
@@ -576,17 +582,32 @@ function collectCourseProgressedSkills(
           if (!isRecord(level)) {
             continue;
           }
-          const finishedLevels = toNonNegativeInt(level.finishedLevels);
+          const clientData = isRecord(level.pathLevelClientData)
+            ? level.pathLevelClientData
+            : null;
+          const metadata = isRecord(level.pathLevelMetadata) ? level.pathLevelMetadata : null;
+
+          const explicitFinishedLevels = toNonNegativeInt(level.finishedLevels);
+          const stateText =
+            typeof level.state === 'string'
+              ? level.state.trim().toLowerCase()
+              : typeof metadata?.nodeState === 'string'
+                ? metadata.nodeState.trim().toLowerCase()
+                : '';
+          const isCompletedState =
+            stateText === 'passed' || stateText === 'completed' || stateText === 'finished';
+          const finishedLevels =
+            explicitFinishedLevels > 0
+              ? explicitFinishedLevels
+              : isCompletedState
+                ? toNonNegativeInt(clientData?.crownLevelIndex ?? metadata?.crownLevelIndex) + 1
+                : 0;
           const finishedSessions = toNonNegativeInt(
             level.finishedSessions ?? level.finishedLessons,
           );
           if (finishedLevels <= 0 && finishedSessions <= 0) {
             continue;
           }
-          const clientData = isRecord(level.pathLevelClientData)
-            ? level.pathLevelClientData
-            : null;
-          const metadata = isRecord(level.pathLevelMetadata) ? level.pathLevelMetadata : null;
 
           recordProgressedSkill(
             target,
@@ -677,7 +698,125 @@ export function parseProgressedSkills(
   return result;
 }
 
-async function fetchProgressedSkillsDirect(
+export interface CourseLexemesWithContext {
+  readonly lexemes: readonly DuolingoLexeme[];
+  readonly currentCoursePair: {
+    readonly fromLanguage: string;
+    readonly learningLanguage: string;
+  } | null;
+}
+
+function extractCurrentCoursePair(
+  body: unknown,
+): { readonly fromLanguage: string; readonly learningLanguage: string } | null {
+  if (!isRecord(body)) {
+    return null;
+  }
+  if (isRecord(body.currentCourse)) {
+    const fromLanguage =
+      typeof body.currentCourse.fromLanguage === 'string'
+        ? body.currentCourse.fromLanguage.trim().toLowerCase()
+        : '';
+    const learningLanguage =
+      typeof body.currentCourse.learningLanguage === 'string'
+        ? body.currentCourse.learningLanguage.trim().toLowerCase()
+        : '';
+    if (fromLanguage && learningLanguage) {
+      return { fromLanguage, learningLanguage };
+    }
+  }
+  const currentCourseId =
+    typeof body.currentCourseId === 'string' ? body.currentCourseId.trim() : '';
+  if (currentCourseId && Array.isArray(body.courses)) {
+    for (const course of body.courses) {
+      if (!isRecord(course)) {
+        continue;
+      }
+      if (typeof course.id === 'string' && course.id.trim() === currentCourseId) {
+        const fromLanguage =
+          typeof course.fromLanguage === 'string' ? course.fromLanguage.trim().toLowerCase() : '';
+        const learningLanguage =
+          typeof course.learningLanguage === 'string'
+            ? course.learningLanguage.trim().toLowerCase()
+            : '';
+        if (fromLanguage && learningLanguage) {
+          return { fromLanguage, learningLanguage };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Fail-closed course match check: DOM scraping is only permitted when the active
+ * Duolingo course pair is positively confirmed to match the requested course.
+ */
+export function doesCoursePairMatch(
+  pair: { readonly fromLanguage: string; readonly learningLanguage: string } | null,
+  fromLanguage: string,
+  learningLanguage: string,
+): boolean {
+  if (pair === null) {
+    return false;
+  }
+  return (
+    pair.fromLanguage === fromLanguage.trim().toLowerCase() &&
+    pair.learningLanguage === learningLanguage.trim().toLowerCase()
+  );
+}
+
+export function formatCourseMismatchError(
+  requestedFrom: string,
+  requestedLearning: string,
+  activePair: { readonly fromLanguage: string; readonly learningLanguage: string },
+): string {
+  return `Selected course (${requestedFrom}->${requestedLearning}) does not match your active Duolingo course (${activePair.fromLanguage}->${activePair.learningLanguage}), and Duolingo API returned no words for it. Switch to ${requestedFrom}->${requestedLearning} on duolingo.com and retry.`;
+}
+
+export interface CourseContextResult {
+  readonly skills: ProgressedSkillPayload[];
+  readonly currentCoursePair: {
+    readonly fromLanguage: string;
+    readonly learningLanguage: string;
+  } | null;
+  readonly currentCourseId: string | null;
+  readonly targetCourseId: string | null;
+}
+
+function findCourseIdForPair(
+  body: unknown,
+  fromLanguage: string,
+  learningLanguage: string,
+): string | null {
+  if (!isRecord(body) || !Array.isArray(body.courses)) {
+    return null;
+  }
+  const fromNorm = fromLanguage.trim().toLowerCase();
+  const learningNorm = learningLanguage.trim().toLowerCase();
+  for (const course of body.courses) {
+    if (!isRecord(course)) {
+      continue;
+    }
+    const courseFrom =
+      typeof course.fromLanguage === 'string' ? course.fromLanguage.trim().toLowerCase() : '';
+    const courseLearning =
+      typeof course.learningLanguage === 'string'
+        ? course.learningLanguage.trim().toLowerCase()
+        : '';
+    if (
+      courseFrom === fromNorm &&
+      courseLearning === learningNorm &&
+      typeof course.id === 'string' &&
+      course.id.trim().length > 0
+    ) {
+      return course.id.trim();
+    }
+  }
+  return null;
+}
+
+export async function fetchCourseContextDirect(
   userId: string,
   fromLanguage: string,
   learningLanguage: string,
@@ -687,10 +826,11 @@ async function fetchProgressedSkillsDirect(
     readonly timeoutMs?: number;
     readonly signal?: AbortSignal;
   },
-): Promise<ProgressedSkillPayload[]> {
+): Promise<CourseContextResult> {
+  // Request top-level user course fields without fragile nested `{...}` selectors.
   const url =
     `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(userId)}` +
-    `?fields=courses,currentCourse{fromLanguage,learningLanguage,pathSectioned,skills}`;
+    `?fields=id,currentCourseId,courses,currentCourse`;
   const cleanJwt = opts.jwtToken?.trim();
   const init: RequestInit = cleanJwt
     ? {
@@ -711,30 +851,252 @@ async function fetchProgressedSkillsDirect(
       opts.signal,
     );
     if (!response.ok) {
-      return [];
+      return { skills: [], currentCoursePair: null, currentCourseId: null, targetCourseId: null };
     }
     const body: unknown = await response.json();
-    return parseProgressedSkills(body, fromLanguage, learningLanguage);
+    const currentCourseId =
+      isRecord(body) && typeof body.currentCourseId === 'string' && body.currentCourseId.trim()
+        ? body.currentCourseId.trim()
+        : null;
+    return {
+      skills: parseProgressedSkills(body, fromLanguage, learningLanguage),
+      currentCoursePair: extractCurrentCoursePair(body),
+      currentCourseId,
+      targetCourseId: findCourseIdForPair(body, fromLanguage, learningLanguage),
+    };
   } catch {
-    return [];
+    return { skills: [], currentCoursePair: null, currentCourseId: null, targetCourseId: null };
   }
 }
 
+const COURSE_RESTORE_RETRY_DELAYS_MS: readonly number[] = [300, 600];
+let activeCourseSwitchChain: Promise<unknown> = Promise.resolve();
+
+function enqueueCourseSwitch<T>(fn: () => Promise<T>): Promise<T> {
+  const run = activeCourseSwitchChain.then(fn, fn);
+  activeCourseSwitchChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+export async function patchActiveCourseDirect(
+  userId: string,
+  courseId: string,
+  opts: {
+    readonly fetchFn: typeof fetch;
+    readonly jwtToken?: string;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+  },
+): Promise<void> {
+  const url = `${DUOLINGO_ORIGIN}/2017-06-30/users/${encodeURIComponent(userId)}`;
+  const cleanJwt = opts.jwtToken?.trim();
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+  };
+  if (cleanJwt) {
+    headers.Authorization = `Bearer ${cleanJwt}`;
+  }
+
+  const response = await fetchWithTimeout(
+    opts.fetchFn,
+    url,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({ currentCourseId: courseId }),
+    },
+    opts.timeoutMs,
+    opts.signal,
+  );
+
+  if (response.status === 401 || response.status === 403) {
+    throw new DuolingoAuthError(
+      response.status,
+      `Duolingo session unauthorized while switching course (HTTP ${response.status}).`,
+    );
+  }
+  if (!response.ok) {
+    throw new Error(`Failed to switch Duolingo course (HTTP ${response.status}).`);
+  }
+}
+
+async function restoreActiveCourseWithRetry(
+  userId: string,
+  originalCourseId: string,
+  opts: {
+    readonly fetchFn: typeof fetch;
+    readonly jwtToken?: string;
+    readonly timeoutMs?: number;
+    readonly sleep: (ms: number) => Promise<void>;
+  },
+): Promise<string | null> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= COURSE_RESTORE_RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      await patchActiveCourseDirect(userId, originalCourseId, {
+        fetchFn: opts.fetchFn,
+        jwtToken: opts.jwtToken,
+        timeoutMs: opts.timeoutMs,
+      });
+      return null;
+    } catch (err) {
+      lastError = err;
+      const delay = COURSE_RESTORE_RETRY_DELAYS_MS[attempt];
+      if (delay !== undefined) {
+        await opts.sleep(delay);
+      }
+    }
+  }
+  return lastError instanceof Error ? lastError.message : String(lastError);
+}
+
 /**
- * Fetches all learned lexemes for a course via paginated API calls (`limit=50`),
- * with randomized inter-page jitter (`[350, 750]` ms) and exponential backoff on `429`/`5xx`.
- * Throws `DuolingoAuthError` on `401`/`403`.
- *
- * Uses `POST ?sortBy=LEARNED_DATE` with `{ lastTotalLexemeCount, progressedSkills }` matching
- * Duolingo's live `/practice-hub/words` client, falling back to `GET ?sortBy=ALPHABETICAL`
- * if `POST` returns `405` or an empty page-0 array.
+ * Fetches learned lexemes for the selected course. If the course differs from Duolingo's
+ * active `currentCourseId` and both course IDs are verified from `courses[]`, automatically
+ * switches via PATCH (serialized), reads target `pathSectioned` + `learned-lexemes`, and
+ * restores the original course in `finally` with retries and loud warnings on restore failure.
  */
-export async function fetchCourseLexemesDirect(
+export async function fetchCourseLexemesAutoSwitch(
+  userId: string,
+  fromLanguage: string,
+  learningLanguage: string,
+  opts: FetchOptions & {
+    readonly context?: CourseContextResult;
+    readonly onContext?: (ctx: CourseContextResult) => void;
+  } = {},
+): Promise<{
+  readonly lexemes: readonly DuolingoLexeme[];
+  readonly context: CourseContextResult;
+  readonly switched: boolean;
+  readonly warning?: string;
+}> {
+  const fetchFn = opts.fetchFn ?? globalThis.fetch;
+  const sleep = opts.sleep ?? defaultSleep;
+  const context =
+    opts.context ??
+    (await fetchCourseContextDirect(userId, fromLanguage, learningLanguage, {
+      fetchFn,
+      jwtToken: opts.jwtToken,
+      timeoutMs: opts.timeoutMs,
+      signal: opts.signal,
+    }));
+  opts.onContext?.(context);
+
+  const needsSwitch =
+    context.currentCoursePair !== null &&
+    !doesCoursePairMatch(context.currentCoursePair, fromLanguage, learningLanguage) &&
+    context.currentCourseId !== null &&
+    context.targetCourseId !== null &&
+    context.targetCourseId !== context.currentCourseId;
+
+  if (!needsSwitch) {
+    const result = await fetchCourseLexemesWithContext(userId, fromLanguage, learningLanguage, {
+      ...opts,
+      progressedSkills: opts.progressedSkills ?? context.skills,
+    });
+    return {
+      lexemes: result.lexemes,
+      context,
+      switched: false,
+    };
+  }
+
+  const originalCourseId = context.currentCourseId!;
+  const targetCourseId = context.targetCourseId!;
+  const originalPair = context.currentCoursePair!;
+
+  return enqueueCourseSwitch(async () => {
+    await patchActiveCourseDirect(userId, targetCourseId, {
+      fetchFn,
+      jwtToken: opts.jwtToken,
+      timeoutMs: opts.timeoutMs,
+      signal: opts.signal,
+    });
+
+    let fetchedLexemes: readonly DuolingoLexeme[] | null = null;
+    let fetchError: unknown = null;
+    let restoreErrorMessage: string | null = null;
+
+    try {
+      let switchedContext = await fetchCourseContextDirect(
+        userId,
+        fromLanguage,
+        learningLanguage,
+        {
+          fetchFn,
+          jwtToken: opts.jwtToken,
+          timeoutMs: opts.timeoutMs,
+          signal: opts.signal,
+        },
+      );
+      if (!doesCoursePairMatch(switchedContext.currentCoursePair, fromLanguage, learningLanguage)) {
+        await sleep(250);
+        switchedContext = await fetchCourseContextDirect(
+          userId,
+          fromLanguage,
+          learningLanguage,
+          {
+            fetchFn,
+            jwtToken: opts.jwtToken,
+            timeoutMs: opts.timeoutMs,
+            signal: opts.signal,
+          },
+        );
+      }
+
+      const result = await fetchCourseLexemesWithContext(userId, fromLanguage, learningLanguage, {
+        ...opts,
+        progressedSkills: switchedContext.skills,
+      });
+      fetchedLexemes = result.lexemes;
+    } catch (err) {
+      fetchError = err;
+    } finally {
+      restoreErrorMessage = await restoreActiveCourseWithRetry(userId, originalCourseId, {
+        fetchFn,
+        jwtToken: opts.jwtToken,
+        timeoutMs: opts.timeoutMs,
+        sleep,
+      });
+    }
+
+    const restoreWarning =
+      restoreErrorMessage !== null
+        ? `Failed to restore your active Duolingo course back to ${originalPair.fromLanguage}->${originalPair.learningLanguage} (${restoreErrorMessage}). Please switch back on duolingo.com.`
+        : undefined;
+
+    if (fetchError !== null) {
+      if (restoreWarning !== undefined) {
+        const baseMsg = fetchError instanceof Error ? fetchError.message : String(fetchError);
+        throw new Error(`${baseMsg} ${restoreWarning}`);
+      }
+      throw fetchError;
+    }
+
+    return {
+      lexemes: fetchedLexemes ?? [],
+      context,
+      switched: true,
+      ...(restoreWarning !== undefined ? { warning: restoreWarning } : {}),
+    };
+  });
+}
+
+/**
+ * Fetches learned lexemes along with the user's active Duolingo course pair so callers can
+ * avoid falling back to a mismatched `/practice-hub/words` tab DOM.
+ */
+export async function fetchCourseLexemesWithContext(
   userId: string,
   fromLanguage: string,
   learningLanguage: string,
   opts?: FetchOptions,
-): Promise<readonly DuolingoLexeme[]> {
+): Promise<CourseLexemesWithContext> {
   const minJitterMs = opts?.minJitterMs ?? DEFAULT_MIN_JITTER_MS;
   const maxJitterMs = opts?.maxJitterMs ?? DEFAULT_MAX_JITTER_MS;
   const maxRetries = Math.max(0, opts?.maxRetries ?? DEFAULT_MAX_RETRIES);
@@ -750,14 +1112,16 @@ export async function fetchCourseLexemesDirect(
   const collected: DuolingoLexeme[] = [];
   const cleanJwt = opts?.jwtToken?.trim();
   const lastTotalLexemeCount = opts?.lastTotalLexemeCount ?? 0;
-  const progressedSkills =
-    opts?.progressedSkills ??
-    (await fetchProgressedSkillsDirect(userId, fromLanguage, learningLanguage, {
-      fetchFn,
-      jwtToken: cleanJwt,
-      timeoutMs: opts?.timeoutMs,
-      signal: opts?.signal,
-    }));
+  const context =
+    opts?.progressedSkills !== undefined
+      ? { skills: [...opts.progressedSkills], currentCoursePair: null }
+      : await fetchCourseContextDirect(userId, fromLanguage, learningLanguage, {
+          fetchFn,
+          jwtToken: cleanJwt,
+          timeoutMs: opts?.timeoutMs,
+          signal: opts?.signal,
+        });
+  const progressedSkills = context.skills;
 
   let offset = 0;
   let method: 'POST' | 'GET' = 'POST';
@@ -857,13 +1221,6 @@ export async function fetchCourseLexemesDirect(
       throw new Error('Unexpected Duolingo learned-lexemes response schema.');
     }
 
-    if (rawList.length === 0 && page === 0 && method === 'POST' && !triedGetFallback) {
-      method = 'GET';
-      triedGetFallback = true;
-      page -= 1;
-      continue;
-    }
-
     for (const rawItem of rawList) {
       const mapped = mapRawLexemes(rawItem, fromLanguage, learningLanguage);
       for (const item of mapped) {
@@ -905,7 +1262,25 @@ export async function fetchCourseLexemesDirect(
     await sleep(computeJitterDelay(minJitterMs, maxJitterMs, random));
   }
 
-  return deduplicateLexemes(collected);
+  return {
+    lexemes: deduplicateLexemes(collected),
+    currentCoursePair: context.currentCoursePair,
+  };
+}
+
+/**
+ * Fetches all learned lexemes for a course via paginated API calls (`limit=50`),
+ * with randomized inter-page jitter (`[350, 750]` ms) and exponential backoff on `429`/`5xx`.
+ * Throws `DuolingoAuthError` on `401`/`403`.
+ */
+export async function fetchCourseLexemesDirect(
+  userId: string,
+  fromLanguage: string,
+  learningLanguage: string,
+  opts?: FetchOptions,
+): Promise<readonly DuolingoLexeme[]> {
+  const result = await fetchCourseLexemesWithContext(userId, fromLanguage, learningLanguage, opts);
+  return result.lexemes;
 }
 
 function readElementText(el: Element | null | undefined): string {
@@ -1248,8 +1623,16 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
           userId: auth.userId,
           jwtToken: auth.jwtToken,
         });
-        if (isDuolingoLexemesResponse(sameOriginTabResponse) && sameOriginTabResponse.ok) {
-          return sameOriginTabResponse;
+        if (isDuolingoLexemesResponse(sameOriginTabResponse)) {
+          if (sameOriginTabResponse.ok) {
+            return sameOriginTabResponse;
+          }
+          if (
+            sameOriginTabResponse.authenticated &&
+            sameOriginTabResponse.error.includes('does not match your active Duolingo course')
+          ) {
+            return sameOriginTabResponse;
+          }
         }
       }
 
@@ -1261,50 +1644,71 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
         random: opts?.random ?? this.deps.random,
       };
 
+      let contextPair: { readonly fromLanguage: string; readonly learningLanguage: string } | null =
+        null;
+      let didSwitch = false;
+
       try {
-        const lexemes = await fetchCourseLexemesDirect(
+        const autoResult = await fetchCourseLexemesAutoSwitch(
           auth.userId,
           fromLanguage,
           learningLanguage,
-          mergedOpts,
+          {
+            ...mergedOpts,
+            onContext: (ctx) => {
+              contextPair = ctx.currentCoursePair;
+            },
+          },
         );
-        if (lexemes.length === 0) {
-          const doc = this.getDocument();
-          if (doc && this.isPracticeHubWordsPage()) {
-            const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
-            if (scraped.length > 0) {
-              return {
-                ok: true,
-                lexemes: scraped,
-                source: 'dom',
-              };
+        didSwitch = autoResult.switched;
+        const { lexemes } = autoResult;
+
+        if (lexemes.length === 0 && !didSwitch) {
+          if (doesCoursePairMatch(contextPair, fromLanguage, learningLanguage)) {
+            const doc = this.getDocument();
+            if (doc && this.isPracticeHubWordsPage()) {
+              const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
+              if (scraped.length > 0) {
+                return {
+                  ok: true,
+                  lexemes: scraped,
+                  source: 'dom',
+                };
+              }
             }
-          }
-          if (!canUseTabFirst) {
-            const tabResponse = await this.sendMessageToOpenDuolingoTab({
-              type: 'DUOVOCAB_FETCH_LEXEMES',
-              fromLanguage,
-              learningLanguage,
-              userId: auth.userId,
-              jwtToken: auth.jwtToken,
-            });
-            if (
-              isDuolingoLexemesResponse(tabResponse) &&
-              tabResponse.ok &&
-              tabResponse.lexemes.length > 0
-            ) {
-              return tabResponse;
+            if (!canUseTabFirst) {
+              const tabResponse = await this.sendMessageToOpenDuolingoTab({
+                type: 'DUOVOCAB_FETCH_LEXEMES',
+                fromLanguage,
+                learningLanguage,
+                userId: auth.userId,
+                jwtToken: auth.jwtToken,
+              });
+              if (
+                isDuolingoLexemesResponse(tabResponse) &&
+                tabResponse.ok &&
+                tabResponse.lexemes.length > 0
+              ) {
+                return tabResponse;
+              }
             }
+          } else if (contextPair !== null) {
+            return {
+              ok: false,
+              authenticated: true,
+              error: formatCourseMismatchError(fromLanguage, learningLanguage, contextPair),
+            };
           }
         }
         return {
           ok: true,
           lexemes,
           source: 'api',
+          ...(autoResult.warning !== undefined ? { warning: autoResult.warning } : {}),
         };
       } catch (err) {
         if (err instanceof DuolingoAuthError) {
-          if (!canUseTabFirst) {
+          if (!canUseTabFirst && !didSwitch) {
             const tabResponse = await this.sendMessageToOpenDuolingoTab({
               type: 'DUOVOCAB_FETCH_LEXEMES',
               fromLanguage,
@@ -1323,27 +1727,29 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
           };
         }
 
-        const doc = this.getDocument();
-        if (doc && this.isPracticeHubWordsPage()) {
-          const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
-          if (scraped.length > 0) {
-            return {
-              ok: true,
-              lexemes: scraped,
-              source: 'dom',
-            };
+        if (!didSwitch && doesCoursePairMatch(contextPair, fromLanguage, learningLanguage)) {
+          const doc = this.getDocument();
+          if (doc && this.isPracticeHubWordsPage()) {
+            const scraped = scrapePracticeHubDom(doc, fromLanguage, learningLanguage);
+            if (scraped.length > 0) {
+              return {
+                ok: true,
+                lexemes: scraped,
+                source: 'dom',
+              };
+            }
           }
-        }
 
-        const tabResponse = await this.sendMessageToOpenDuolingoTab({
-          type: 'DUOVOCAB_FETCH_LEXEMES',
-          fromLanguage,
-          learningLanguage,
-          userId: auth.userId,
-          jwtToken: auth.jwtToken,
-        });
-        if (isDuolingoLexemesResponse(tabResponse) && (tabResponse.ok || !tabResponse.authenticated)) {
-          return tabResponse;
+          const tabResponse = await this.sendMessageToOpenDuolingoTab({
+            type: 'DUOVOCAB_FETCH_LEXEMES',
+            fromLanguage,
+            learningLanguage,
+            userId: auth.userId,
+            jwtToken: auth.jwtToken,
+          });
+          if (isDuolingoLexemesResponse(tabResponse) && (tabResponse.ok || !tabResponse.authenticated)) {
+            return tabResponse;
+          }
         }
 
         return {

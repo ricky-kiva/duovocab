@@ -327,6 +327,42 @@ describe('anki.repo', () => {
       expect(result[254]).toBe(1254);
     });
 
+    it('recovers gracefully when batch addNotes throws duplicate error by falling back per-note via addNote', async () => {
+      const notes: AnkiNoteInput[] = [
+        {
+          deckName: 'Duovocab',
+          modelName: ANKI_MODEL_NAME,
+          fields: { Front: 'white', Back: '하얀색' },
+          tags: ['duo'],
+        },
+        {
+          deckName: 'Duovocab',
+          modelName: ANKI_MODEL_NAME,
+          fields: { Front: 'camera', Back: '카메라' },
+          tags: ['duo'],
+        },
+      ];
+
+      const { fetchFn, requests } = createMockFetch((req) => {
+        if (req.body.action === 'addNotes') {
+          return ankiErr("['cannot create note because it is a duplicate']");
+        }
+        if (req.body.action === 'addNote') {
+          const note = req.body.params?.note as AnkiNoteInput;
+          if (note.fields.Front === 'white') {
+            return ankiErr('cannot create note because it is a duplicate');
+          }
+          return ankiOk(2002);
+        }
+        throw new Error(`Unexpected action: ${req.body.action}`);
+      });
+
+      const repo = new DefaultAnkiRepository({ fetchFn });
+      const result = await repo.addNotes(notes);
+      expect(result).toEqual([null, 2002]);
+      expect(requests.map((r) => r.body.action)).toEqual(['addNotes', 'addNote', 'addNote']);
+    });
+
     it('throws AnkiConnectError when json.error is non-null or HTTP request fails or times out', async () => {
       const repoApiErr = new DefaultAnkiRepository({
         fetchFn: async () => ankiErr('Note was not found: 999'),
