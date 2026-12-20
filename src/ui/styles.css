@@ -1091,6 +1091,10 @@ html.platform-firefox-mobile body {
   font-size: 13px;
 }
 
+.import-language-combobox .combobox-input.has-flag {
+  padding-left: 36px;
+}
+
 .import-language-combobox .combobox-toggle {
   right: 3px;
   width: 26px;

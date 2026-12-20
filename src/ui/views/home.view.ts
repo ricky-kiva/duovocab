@@ -8,7 +8,7 @@ import type { ControllerContext, TabView } from '../../controllers/types';
 import { createCourseFlagSvg } from '../components/flags';
 
 const ANKI_CONNECT_DROID_RELEASES_URL =
-  'https://github.com/KamWithK/AnkiconnectAndroid/releases/latest';
+  'https://github.com/KamWithK/AnkiconnectAndroid/releases/latest#:~:text=Assets';
 
 export interface HomeView extends TabView {
   readonly controller: HomeController;

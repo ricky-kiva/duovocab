@@ -631,7 +631,9 @@ describe('HomeController & HomeView', () => {
     const droidLink = guideMobile.querySelector('ol li a') as HTMLAnchorElement | null;
     expect(droidLink).not.toBeNull();
     expect(droidLink?.textContent).toBe('AnkiConnectDroid');
-    expect(droidLink?.href).toBe('https://github.com/KamWithK/AnkiconnectAndroid/releases/latest');
+    expect(droidLink?.href).toBe(
+      'https://github.com/KamWithK/AnkiconnectAndroid/releases/latest#:~:text=Assets',
+    );
     expect(droidLink?.target).toBe('_blank');
     expect(droidLink?.rel).toBe('noopener noreferrer');
 
