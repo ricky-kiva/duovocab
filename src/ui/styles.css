@@ -520,6 +520,35 @@ html.platform-firefox-mobile body {
   width: 100%;
 }
 
+.combobox-selected-flag {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.combobox-selected-flag[hidden] {
+  display: none;
+}
+
+.combobox-input.has-flag {
+  padding-left: 36px;
+}
+
+.combobox-option--with-flag {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.anki-alt-note {
+  margin: var(--space-xs) 0 0;
+}
+
 .combobox-input {
   width: 100%;
   min-height: 42px;

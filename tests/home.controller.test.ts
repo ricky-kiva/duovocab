@@ -625,15 +625,27 @@ describe('HomeController & HomeView', () => {
     );
     expect(mobileSteps).toEqual([
       'Install AnkiConnectDroid.',
+      'Download the .apk file from the Assets section.',
       'Follow its setup instructions.',
-      'Alternatively, export as APKG and open the file directly in Anki.',
     ]);
+    const droidLink = guideMobile.querySelector('ol li a') as HTMLAnchorElement | null;
+    expect(droidLink).not.toBeNull();
+    expect(droidLink?.textContent).toBe('AnkiConnectDroid');
+    expect(droidLink?.href).toBe('https://github.com/KamWithK/AnkiconnectAndroid/releases/latest');
+    expect(droidLink?.target).toBe('_blank');
+    expect(droidLink?.rel).toBe('noopener noreferrer');
+
+    const altNote = guideMobile.querySelector('#anki-alt-note') as HTMLElement | null;
+    expect(altNote).not.toBeNull();
+    expect(altNote?.hidden).toBe(false);
+    expect(altNote?.closest('ol')).toBeNull();
+    expect(altNote?.textContent).toBe('Alternatively, export the APKG and open it.');
     expect(guideMobile.textContent).not.toContain('2055492159');
 
-    // Clicking "export as APKG" triggers APKG export directly
-    const apkgBtn = guideMobile.querySelector('button.inline-action-btn') as HTMLButtonElement;
+    // Clicking "APKG" triggers APKG export directly
+    const apkgBtn = altNote?.querySelector('button.inline-action-btn') as HTMLButtonElement;
     expect(apkgBtn).not.toBeNull();
-    expect(apkgBtn.textContent).toBe('export as APKG');
+    expect(apkgBtn.textContent).toBe('APKG');
     apkgBtn.click();
     await vi.waitFor(() => {
       expect(fxMobileHarness.downloadedFiles.at(-1)?.filename).toMatch(/\.apkg$/);
