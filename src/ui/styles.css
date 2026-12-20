@@ -545,10 +545,6 @@ html.platform-firefox-mobile body {
   gap: 8px;
 }
 
-.anki-alt-note {
-  margin: var(--space-xs) 0 0;
-}
-
 .combobox-input {
   width: 100%;
   min-height: 42px;
