@@ -7,9 +7,6 @@ import {
 import type { ControllerContext, TabView } from '../../controllers/types';
 import { createCourseFlagSvg } from '../components/flags';
 
-const ANKI_CONNECT_DROID_RELEASES_URL =
-  'https://github.com/KamWithK/AnkiconnectAndroid/releases/latest#:~:text=Assets';
-
 export interface HomeView extends TabView {
   readonly controller: HomeController;
 }
@@ -231,7 +228,6 @@ export function createHomeView(
   let connectionButtonsRowEl: HTMLElement | null = null;
   let spreadsheetTagsNoticeEl: HTMLElement | null = null;
   let ankiStepsListEl: HTMLOListElement | null = null;
-  let ankiAltNoteEl: HTMLElement | null = null;
   let ankiIosNoteEl: HTMLElement | null = null;
   let ankiStatusEl: HTMLElement | null = null;
 
@@ -395,9 +391,11 @@ export function createHomeView(
     setElementVisible(loggedOutBannerEl, state.initialized && !state.authenticated);
 
     // 2. Connections Accordion
+    const isFirefoxAndroid = state.platform.isFirefoxMobile && !state.platform.isIos;
     const googleConnected = state.connections.googleSheetsConnected;
     const ankiConnected = state.connections.ankiConnectConnected;
-    const allConnected = googleConnected && ankiConnected;
+    const ankiAvailable = !isFirefoxAndroid && ankiConnected;
+    const allConnected = googleConnected && (isFirefoxAndroid || ankiConnected);
     const showConnections = state.initialized && !allConnected;
 
     setElementVisible(connectionsAcc?.section ?? null, showConnections);
@@ -425,7 +423,7 @@ export function createHomeView(
         buttons.push(googleBtn);
       }
 
-      if (!ankiConnected) {
+      if (!isFirefoxAndroid && !ankiConnected) {
         const ankiBtn = doc.createElement('button');
         ankiBtn.id = 'btn-connect-anki';
         ankiBtn.type = 'button';
@@ -448,8 +446,9 @@ export function createHomeView(
 
     setElementVisible(spreadsheetTagsNoticeEl, showConnections && !googleConnected);
 
-    // 3. Anki Setup Guide Accordion (shown ONLY after failed click while disconnected)
-    const showAnkiGuide = state.initialized && !ankiConnected && state.showAnkiGuide;
+    // 3. Anki Setup Guide Accordion (shown ONLY after failed click while disconnected; removed on Firefox Android)
+    const showAnkiGuide =
+      state.initialized && !isFirefoxAndroid && !ankiConnected && state.showAnkiGuide;
     setElementVisible(ankiGuideAcc?.section ?? null, showAnkiGuide);
     applyAccordionExpanded(ankiGuideAcc, getExpanded('home.ankiGuide'));
 
@@ -462,60 +461,15 @@ export function createHomeView(
       if (state.platform.isIos) {
         setElementVisible(ankiStepsListEl, false);
         ankiStepsListEl.replaceChildren();
-        setElementVisible(ankiAltNoteEl, false);
-        ankiAltNoteEl?.replaceChildren();
         setElementVisible(ankiIosNoteEl, true);
         ankiIosNoteEl.replaceChildren(
           doc.createTextNode('Automatic Anki import is unavailable on iOS. '),
           buildInlineApkgButton(doc, 'Export as APKG', exportApkg, state.loading),
           doc.createTextNode(' and open the file in AnkiMobile.'),
         );
-      } else if (state.platform.isFirefoxMobile) {
-        setElementVisible(ankiIosNoteEl, false);
-        ankiIosNoteEl.replaceChildren();
-        setElementVisible(ankiStepsListEl, true);
-
-        const releaseLink = doc.createElement('a');
-        releaseLink.href = ANKI_CONNECT_DROID_RELEASES_URL;
-        releaseLink.target = '_blank';
-        releaseLink.rel = 'noopener noreferrer';
-        releaseLink.className = 'inline-link';
-        releaseLink.textContent = 'AnkiConnectDroid';
-
-        const li1 = doc.createElement('li');
-        li1.append(doc.createTextNode('Install '), releaseLink, doc.createTextNode('.'));
-
-        const li2 = doc.createElement('li');
-        const apkCode = doc.createElement('code');
-        apkCode.textContent = '.apk';
-        const assetsStrong = doc.createElement('strong');
-        assetsStrong.textContent = 'Assets';
-        li2.append(
-          doc.createTextNode('Download the '),
-          apkCode,
-          doc.createTextNode(' file from the '),
-          assetsStrong,
-          doc.createTextNode(' section.'),
-        );
-
-        const li3 = doc.createElement('li');
-        li3.textContent = 'Follow its setup instructions.';
-
-        ankiStepsListEl.replaceChildren(li1, li2, li3);
-
-        if (ankiAltNoteEl) {
-          setElementVisible(ankiAltNoteEl, true);
-          ankiAltNoteEl.replaceChildren(
-            doc.createTextNode('Alternatively, export the '),
-            buildInlineApkgButton(doc, 'APKG', exportApkg, state.loading),
-            doc.createTextNode(' and open it.'),
-          );
-        }
       } else {
         setElementVisible(ankiIosNoteEl, false);
         ankiIosNoteEl.replaceChildren();
-        setElementVisible(ankiAltNoteEl, false);
-        ankiAltNoteEl?.replaceChildren();
         setElementVisible(ankiStepsListEl, true);
 
         const li1 = doc.createElement('li');
@@ -545,7 +499,7 @@ export function createHomeView(
     }
 
     // 4. Sync Accordion
-    const anyConnected = state.initialized && (googleConnected || ankiConnected);
+    const anyConnected = state.initialized && (googleConnected || ankiAvailable);
     setElementVisible(syncAcc?.section ?? null, anyConnected);
     applyAccordionExpanded(syncAcc, getExpanded('home.sync'));
 
@@ -850,11 +804,6 @@ export function createHomeView(
       const ankiStepsList = doc.createElement('ol');
       ankiStepsList.className = 'caption-text anki-guide-steps';
 
-      const ankiAltNote = doc.createElement('p');
-      ankiAltNote.id = 'anki-alt-note';
-      ankiAltNote.className = 'caption-text anki-alt-note is-hidden';
-      ankiAltNote.hidden = true;
-
       const ankiIosNote = doc.createElement('p');
       ankiIosNote.className = 'caption-text is-hidden';
       ankiIosNote.hidden = true;
@@ -864,7 +813,6 @@ export function createHomeView(
       ankiStatus.hidden = true;
 
       guideAcc.panel.appendChild(ankiStepsList);
-      guideAcc.panel.appendChild(ankiAltNote);
       guideAcc.panel.appendChild(ankiIosNote);
       guideAcc.panel.appendChild(ankiStatus);
 
@@ -970,7 +918,6 @@ export function createHomeView(
       connectionButtonsRowEl = connBtnRow;
       spreadsheetTagsNoticeEl = tagsNotice;
       ankiStepsListEl = ankiStepsList;
-      ankiAltNoteEl = ankiAltNote;
       ankiIosNoteEl = ankiIosNote;
       ankiStatusEl = ankiStatus;
       syncButtonEl = syncButton;
@@ -1019,7 +966,6 @@ export function createHomeView(
       connectionButtonsRowEl = null;
       spreadsheetTagsNoticeEl = null;
       ankiStepsListEl = null;
-      ankiAltNoteEl = null;
       ankiIosNoteEl = null;
       ankiStatusEl = null;
       syncButtonEl = null;
