@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Verify tag matches package and manifest versions
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          BASE_VERSION="${RELEASE_TAG#v}"
+          BASE_VERSION="${BASE_VERSION%%-*}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          MANIFEST_VERSION="$(node -p "require('./manifest.json').version")"
+          echo "Tag: $RELEASE_TAG | Base: $BASE_VERSION | package.json: $PKG_VERSION | manifest.json: $MANIFEST_VERSION"
+          if [[ "$BASE_VERSION" != "$PKG_VERSION" || "$BASE_VERSION" != "$MANIFEST_VERSION" ]]; then
+            echo "Version mismatch between tag ($RELEASE_TAG), package.json ($PKG_VERSION), and manifest.json ($MANIFEST_VERSION)" >&2
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Test (unit, integration & BDD)
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Lint extension manifest
+        run: npm run lint:ext
+
+      - name: Verify extension archive
+        run: npm run verify:archive
+
+      - name: Security audit (production)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Package release archive and checksum
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          npx web-ext build --source-dir dist --artifacts-dir release-artifacts --overwrite-dest
+          (cd release-artifacts && sha256sum *.zip > SHA256SUMS.txt)
+          ls -lh release-artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ZIP_PATH="$(find release-artifacts -maxdepth 1 -name '*.zip' -print -quit)"
+          if [[ -z "$ZIP_PATH" ]]; then
+            echo "No release .zip found in release-artifacts/" >&2
+            exit 1
+          fi
+          FLAGS=(--title "$RELEASE_TAG" --generate-notes)
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" "${FLAGS[@]}" "$ZIP_PATH" release-artifacts/SHA256SUMS.txt
