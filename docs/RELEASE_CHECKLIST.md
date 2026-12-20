@@ -24,9 +24,11 @@ Release readiness, automated BDD coverage, bare-minimum manual smoke checks, rol
 - [x] `npm run typecheck` (`npx tsc --noEmit`) exits `0`
 - [x] `npm run lint` (`eslint .`) exits `0` (`0` errors, `0` warnings)
 - [x] `npm test` (`vitest run`) passes **`17/17`** test files, **`356/356`** tests in `6.84s` (includes **`3/3`** BDD feature suites / **`82/82`** Gherkin steps via `npm run test:bdd`)
+- [x] `npm run test:e2e` (`playwright test`) passes **`2/2`** real Chromium MV3 extension E2E tests (`5.6s`): popup boot with `0` console/page/CSP errors, real `sql-wasm.wasm` compilation under MV3 CSP, `declarativeNetRequestWithHostAccess` session rules `[1, 2]` registered, and real MV3 service-worker `addNotes` completion after `popup.close()` mid-flight + hydrated status on reopen
+- [x] `npm run verify:archive` passes: runs `npx web-ext build`, verifies `duovocab-1.0.0.zip` (`9` required files, `manifest.version === package.json` `1.0.0`, real `48×48` & `128×128` PNG IHDR dimensions, zero `.env`/`.map`/`.ts`/`node_modules`/secrets)
 - [x] `npm run build` produces clean `dist/` (`popup.html`, `content.js`, `background.js`, `manifest.json`, `icons/`, `assets/sql-wasm.wasm`)
 - [x] `npx web-ext lint --source-dir dist` exits `0` (`0` errors, `0` notices, `1` expected dual-MV3 `BACKGROUND_SERVICE_WORKER_IGNORED` warning)
-- [x] `manifest.json` and `package.json` versions match (`1.0.0`) with `icons/icon-48.png` and `icons/icon-128.png` verified by BDD
+- [x] `manifest.json` and `package.json` versions match (`1.0.0`) with verified `48×48` and `128×128` icons
 
 ### 2.2 Security & Privacy
 - [x] Zero committed OAuth client secrets, access tokens, Duolingo credentials, or `.env` files
@@ -57,13 +59,13 @@ All former manual QA matrix scenarios (`#1–#12`) are now covered by executable
 
 ## 3. Bare-Minimum Manual Smoke Checks
 
-Only checks that **cannot** be fully executed inside jsdom/Node (live browser extension host, real third-party OAuth consent, live local/mobile Anki app, and store submission UI):
+Everything automatable (unit, integration, BDD, real Chromium MV3 CSP/WASM/DNR/service-worker E2E, and store `.zip` + PNG dimension checks) is now **automated**. Only checks that genuinely require live third-party credentials, real Anki apps, or unsupported Playwright targets (unsigned Firefox extension loading) remain manual:
 
-| # | Check | Command / Action | Chrome Desktop | Firefox Desktop | Firefox Android |
-|---|---|---|---|---|---|
-| 1 | **Live Extension Load, Duolingo Fetch & Google OAuth** | Load `dist/` (`chrome://extensions` or `npx web-ext run [--target=firefox-android] --source-dir dist`). Confirm popup renders cleanly with 0 console/CSP errors, Duolingo courses load, and real Google OAuth consent creates/opens the `EN -> KO` sheet. | `[ ]` | `[ ]` | `[ ]` |
-| 2 | **Live Anki Sync / Import** | Run one live **Sync** against AnkiConnect (`127.0.0.1:8765`, or AnkiConnectDroid / `.apkg` import on Android). Confirm cards appear in `Korean [Duovocab]` and closing the popup mid-sync does not interrupt it. | `[ ]` | `[ ]` | `[ ]` |
-| 3 | **Store Archive & Listing** | Run `npx web-ext build --source-dir dist` and verify `.zip`/`.xpi` package, screenshots, privacy disclosure (`data_collection_permissions: ["none"]`), and store listing metadata before upload. | `[ ]` | `[ ]` | `[ ]` |
+| # | Check | What Is Automated | Remaining Manual Action | Chrome Desktop | Firefox Desktop | Firefox Android |
+|---|---|---|---|---|---|---|
+| 1 | **Live Extension Load, Duolingo & Google OAuth** | Chromium load, `0` console/CSP errors, `sql-wasm.wasm`, DNR rules (`npm run test:e2e`); Firefox manifest lint (`npm run lint:ext`). *(Note: Playwright does not natively load unsigned WebExtensions in Firefox.)* | Open live Duolingo session & complete real Google OAuth consent once (also confirm popup boots cleanly in Firefox via `npx web-ext run [--target=firefox-android] --source-dir dist`). | `[ ]` *(OAuth only)* | `[ ]` | `[ ]` |
+| 2 | **Live Anki Sync / Import** | Popup-close mid-flight resilience + AnkiConnect v6 `addNotes` wire format in real Chromium MV3 service worker (`npm run test:e2e`). | One live sync against real Anki desktop (`127.0.0.1:8765`), or AnkiConnectDroid / `.apkg` import on Android. | `[ ]` *(real Anki only)* | `[ ]` *(real Anki only)* | `[ ]` |
+| 3 | **Store Submission** | `web-ext build` zip contents, `v1.0.0` match, zero forbidden files/secrets, and real `48×48` / `128×128` PNG IHDR dimensions (`npm run verify:archive`). | Upload archive, store listing copy, screenshots, and privacy justification (`data_collection_permissions: ["none"]`). | `[ ]` *(upload only)* | `[ ]` *(upload only)* | `[ ]` *(upload only)* |
 
 ---
 
@@ -91,13 +93,15 @@ Initiate rollback immediately if post-release:
 - `npx tsc --noEmit`: EXIT `0`
 - `npm run lint`: EXIT `0` (`0` errors, `0` warnings)
 - `npm test`: **`17/17` test files, `356/356` tests passed** (`6.84s`; includes **`3/3` BDD feature suites / `82/82` steps**)
+- `npm run test:e2e`: **`2/2` real Chromium MV3 E2E tests passed** (`5.6s`)
+- `npm run verify:archive`: **PASS** (`duovocab-1.0.0.zip`, `9` files, `v1.0.0`, icons `48×48` & `128×128`, zero forbidden files)
 - `npm run build`: EXIT `0` (`dist/` rebuilt)
 - `npx web-ext lint --source-dir dist`: `0` errors, `0` notices (`1` pre-existing `BACKGROUND_SERVICE_WORKER_IGNORED` warning)
 - `npm audit --omit=dev`: `0` vulnerabilities
 
 ### Go / No-Go Recommendation
-- **Current Recommendation**: **`[x] NO-GO (HOLD)` — Pending 3 Bare-Minimum Manual Smoke Checks & User Approval (`AGENTS.md` §8)** / `[ ] GO`
-- **Rationale**: All automated unit, integration, performance, security, packaging-lint, and executable BDD tests pass. Only the 3 live-environment smoke checks in §3 (browser load + real OAuth, live AnkiConnect/Android sync, and store archive/listing check) plus explicit user sign-off remain before submission.
+- **Current Recommendation**: **`[x] NO-GO (HOLD)` — Pending Remaining Live Manual Checks (Real OAuth / Live Anki / Firefox Load / Store Upload) & User Approval (`AGENTS.md` §8)** / `[ ] GO`
+- **Rationale**: All automated unit, integration, performance, security, packaging-lint, archive, BDD, and real Chromium MV3 E2E gates pass. Only live external integrations (real Google OAuth consent, real Anki desktop / AnkiConnectDroid / `.apkg` import on Android, unsigned Firefox load) and store listing upload plus explicit user sign-off remain before submission.
 - **User Approval (`AGENTS.md` §8)**:
   - Reviewer: ______________________
   - Decision: `[ ] Approved for Chrome Web Store & AMO Launch` / `[ ] Hold`

@@ -9,6 +9,8 @@
     "dev": "vite build --watch",
     "test": "vitest run",
     "test:bdd": "vitest run tests/bdd",
+    "test:e2e": "playwright test",
+    "verify:archive": "node scripts/verify-archive.mjs",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -26,6 +28,7 @@
   },
   "devDependencies": {
     "@amiceli/vitest-cucumber": "^7.0.0",
+    "@playwright/test": "^1.66.1",
     "@types/chrome": "^0.1.0",
     "@types/node": "^22.15.0",
     "@types/sql.js": "^1.16.1",
