@@ -164,6 +164,134 @@ describe('background.controller', () => {
     expect(doneSnapshot.jobs.sync?.message).toBe('Anki: 3 added, 0 updated, 1 unchanged.');
   });
 
+  it('cancels an in-flight background sync via DUOVOCAB_CANCEL_JOB without error', async () => {
+    const storageRepo = createMemoryStorageRepo();
+    await storageRepo.saveConnectionState({
+      googleSheetsConnected: true,
+      googleAccessToken: 'tok',
+      googleTokenExpiresAt: Date.now() + 3_600_000,
+      ankiConnectConnected: false,
+      ankiConnectUrl: 'http://127.0.0.1:8765',
+    });
+
+    let receivedSignal: AbortSignal | undefined;
+    let resolveSync!: () => void;
+    const fakeSyncService = {
+      sync: vi.fn(async (params: { signal?: AbortSignal }) => {
+        receivedSignal = params.signal;
+        await new Promise<void>((resolve) => {
+          resolveSync = resolve;
+          params.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        if (params.signal?.aborted) {
+          const err = new Error('Operation cancelled.');
+          err.name = 'OperationCancelledError';
+          throw err;
+        }
+        return {
+          addedCount: 0,
+          updatedCount: 0,
+          unchangedCount: 0,
+          duolingoNewWordsCount: 0,
+          sheetSynced: true,
+          ankiSynced: false,
+          warnings: [],
+        };
+      }),
+    } as unknown as SyncService;
+
+    const deps = {
+      storageRepo,
+      duolingoRepo: {
+        checkAuthAndCourses: vi.fn(),
+        fetchLearnedLexemes: vi.fn(async () => ({
+          ok: true as const,
+          source: 'api' as const,
+          lexemes: [],
+        })),
+      },
+      sheetsRepo: {} as SheetsRepository,
+      ankiRepo: {} as AnkiRepository,
+      syncService: fakeSyncService,
+    };
+
+    const syncPromise = handleBackgroundRequest(
+      {
+        type: 'DUOVOCAB_RUN_SYNC',
+        courseKey: 'en->ko',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+      deps,
+    ) as Promise<BackgroundJobResponse>;
+
+    await vi.waitFor(() => {
+      expect(fakeSyncService.sync).toHaveBeenCalledTimes(1);
+    });
+    expect(receivedSignal?.aborted).toBe(false);
+
+    const cancelRes = (await handleBackgroundRequest(
+      { type: 'DUOVOCAB_CANCEL_JOB', kind: 'sync' },
+      deps,
+    )) as { ok: boolean; cancelled: boolean };
+    expect(cancelRes.ok).toBe(true);
+    expect(cancelRes.cancelled).toBe(true);
+    expect(receivedSignal?.aborted).toBe(true);
+
+    resolveSync();
+    const res = await syncPromise;
+    expect(res.ok).toBe(false);
+    expect(res.cancelled).toBe(true);
+    expect(res.job.status).toBe('cancelled');
+    expect(res.error).toBeUndefined();
+  });
+
+  it('aborts an in-flight DUOVOCAB_FETCH_DUOLINGO request via DUOVOCAB_CANCEL_JOB', async () => {
+    let receivedSignal: AbortSignal | undefined;
+    const duolingoRepo = {
+      checkAuthAndCourses: vi.fn(),
+      fetchLearnedLexemes: vi.fn(async (_from: string, _to: string, opts?: { signal?: AbortSignal }) => {
+        receivedSignal = opts?.signal;
+        return await new Promise<never>((_resolve, reject) => {
+          opts?.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('Operation cancelled.');
+              err.name = 'OperationCancelledError';
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+      }),
+    };
+
+    const fetchPromise = handleBackgroundRequest(
+      {
+        type: 'DUOVOCAB_FETCH_DUOLINGO',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+      { duolingoRepo },
+    );
+
+    await vi.waitFor(() => {
+      expect(duolingoRepo.fetchLearnedLexemes).toHaveBeenCalledTimes(1);
+    });
+
+    const cancelRes = (await handleBackgroundRequest(
+      { type: 'DUOVOCAB_CANCEL_JOB', kind: 'duolingo_fetch' },
+      { duolingoRepo },
+    )) as { ok: boolean; cancelled: boolean };
+    expect(cancelRes.ok).toBe(true);
+    expect(cancelRes.cancelled).toBe(true);
+    expect(receivedSignal?.aborted).toBe(true);
+
+    const fetchRes = (await fetchPromise) as { ok: boolean; cancelled?: boolean };
+    expect(fetchRes.ok).toBe(false);
+    expect(fetchRes.cancelled).toBe(true);
+  });
+
   it('runs connect_google and connect_anki inside background and persists connection state', async () => {
     const storageRepo = createMemoryStorageRepo();
     const sheetsRepo = {

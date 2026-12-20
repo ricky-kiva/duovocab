@@ -1413,4 +1413,195 @@ describe('HomeController & HomeView', () => {
       }
     }
   });
+
+  it('silently cancels in-flight exportFormat without downloading or showing warnings/errors', async () => {
+    let resolveFetch!: (value: DuolingoLexemesResponse) => void;
+    const h = await createTestHarness();
+    h.sendBackgroundMock.mockImplementation(async (req: BackgroundRequest) => {
+      h.backgroundRequests.push(req);
+      if (req.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH') {
+        return {
+          authenticated: true,
+          userId: 'user-1',
+          username: 'learner',
+          courses: [KOREAN_COURSE],
+        };
+      }
+      if (req.type === 'DUOVOCAB_FETCH_DUOLINGO') {
+        return new Promise<DuolingoLexemesResponse>((resolve) => {
+          resolveFetch = resolve;
+        });
+      }
+      return { ok: true, cancelled: true };
+    });
+
+    const controller = new HomeController(h.ctx, h.controllerOpts);
+    await controller.init();
+
+    const exportPromise = controller.exportFormat('csv');
+    await vi.waitFor(() => {
+      expect(h.backgroundRequests.some((r) => r.type === 'DUOVOCAB_FETCH_DUOLINGO')).toBe(true);
+    });
+
+    const activeLoading = h.loadingHistory[h.loadingHistory.length - 1];
+    expect(activeLoading?.loading).toBe(true);
+    expect(activeLoading?.cancellable).toBe(true);
+    expect(typeof activeLoading?.onCancel).toBe('function');
+
+    activeLoading?.onCancel?.();
+    resolveFetch({
+      ok: true,
+      source: 'api',
+      lexemes: [{ word: '사랑', translation: 'love', fromLanguage: 'en', learningLanguage: 'ko' }],
+    });
+
+    const result = await exportPromise;
+    expect(result).toBeNull();
+    expect(h.downloadedFiles).toHaveLength(0);
+    expect(controller.getState().loading).toBe(false);
+    expect(controller.getState().error).toBeUndefined();
+    expect(controller.getState().warnings).toEqual([]);
+    expect(h.backgroundRequests.some((r) => r.type === 'DUOVOCAB_CANCEL_JOB')).toBe(true);
+  });
+
+  it('silently cancels background sync and surfaces real error if restore fails', async () => {
+    let resolveSync!: (value: unknown) => void;
+    const h = await createTestHarness({
+      connections: {
+        googleSheetsConnected: true,
+        googleAccessToken: 'tok',
+        googleTokenExpiresAt: 2_000_000,
+        googleSpreadsheetId: 'sheet-id-1',
+        googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-id-1',
+        ankiConnectConnected: false,
+        ankiConnectUrl: 'http://127.0.0.1:8765',
+      },
+    });
+    const bgCtx = { ...h.ctx, runBackgroundJobs: true };
+    h.sendBackgroundMock.mockImplementation(async (req: BackgroundRequest) => {
+      h.backgroundRequests.push(req);
+      if (req.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH') {
+        return {
+          authenticated: true,
+          userId: 'user-1',
+          username: 'learner',
+          courses: [KOREAN_COURSE],
+        };
+      }
+      if (req.type === 'DUOVOCAB_GET_ACTIVE_JOBS') {
+        return { ok: true, jobs: {} };
+      }
+      if (req.type === 'DUOVOCAB_RUN_SYNC') {
+        return new Promise((resolve) => {
+          resolveSync = resolve;
+        });
+      }
+      if (req.type === 'DUOVOCAB_CANCEL_JOB') {
+        return { ok: true, cancelled: true };
+      }
+      return { ok: true };
+    });
+
+    const controller = new HomeController(bgCtx, h.controllerOpts);
+    await controller.init();
+
+    // Case 1: Clean cancel -> silent abort, no error or warnings
+    const syncPromise1 = controller.sync();
+    await vi.waitFor(() => {
+      expect(h.backgroundRequests.some((r) => r.type === 'DUOVOCAB_RUN_SYNC')).toBe(true);
+    });
+    const loading1 = h.loadingHistory[h.loadingHistory.length - 1];
+    expect(loading1?.cancellable).toBe(true);
+    loading1?.onCancel?.();
+
+    resolveSync({
+      ok: false,
+      cancelled: true,
+      job: { kind: 'sync', status: 'cancelled', startedAt: 1, finishedAt: 2 },
+    });
+    expect(await syncPromise1).toBe(false);
+    expect(controller.getState().loading).toBe(false);
+    expect(controller.getState().error).toBeUndefined();
+    expect(controller.getState().warnings).toEqual([]);
+    expect(
+      h.backgroundRequests.some((r) => r.type === 'DUOVOCAB_CANCEL_JOB' && r.kind === 'sync'),
+    ).toBe(true);
+
+    // Case 2: Cancel triggers a real error (e.g., course restore failure) -> error IS shown
+    const syncPromise2 = controller.sync();
+    await vi.waitFor(() => {
+      expect(h.backgroundRequests.filter((r) => r.type === 'DUOVOCAB_RUN_SYNC')).toHaveLength(2);
+    });
+    h.loadingHistory[h.loadingHistory.length - 1]?.onCancel?.();
+    resolveSync({
+      ok: false,
+      error: 'Failed to restore your active Duolingo course back to en->es.',
+      job: {
+        kind: 'sync',
+        status: 'failed',
+        startedAt: 3,
+        finishedAt: 4,
+        error: 'Failed to restore your active Duolingo course back to en->es.',
+      },
+    });
+    expect(await syncPromise2).toBe(false);
+    expect(controller.getState().error).toBe(
+      'Failed to restore your active Duolingo course back to en->es.',
+    );
+  });
+
+  it('hydrates cancellable loading state for an already-running background sync', async () => {
+    const h = await createTestHarness({
+      connections: {
+        googleSheetsConnected: true,
+        googleAccessToken: 'tok',
+        googleTokenExpiresAt: 2_000_000,
+        googleSpreadsheetId: 'sheet-id-1',
+        googleSpreadsheetUrl: 'https://docs.google.com/spreadsheets/d/sheet-id-1',
+        ankiConnectConnected: false,
+        ankiConnectUrl: 'http://127.0.0.1:8765',
+      },
+    });
+    const bgCtx = { ...h.ctx, runBackgroundJobs: true };
+    h.sendBackgroundMock.mockImplementation(async (req: BackgroundRequest) => {
+      h.backgroundRequests.push(req);
+      if (req.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH') {
+        return {
+          authenticated: true,
+          userId: 'user-1',
+          username: 'learner',
+          courses: [KOREAN_COURSE],
+        };
+      }
+      if (req.type === 'DUOVOCAB_GET_ACTIVE_JOBS') {
+        return {
+          ok: true,
+          jobs: {
+            sync: { kind: 'sync', status: 'running', startedAt: 100 },
+          },
+        };
+      }
+      if (req.type === 'DUOVOCAB_CANCEL_JOB') {
+        return { ok: true, cancelled: true };
+      }
+      return { ok: true };
+    });
+
+    const controller = new HomeController(bgCtx, h.controllerOpts);
+    await controller.init();
+
+    const loading = h.loadingHistory[h.loadingHistory.length - 1];
+    expect(loading?.loading).toBe(true);
+    expect(loading?.cancellable).toBe(true);
+    expect(typeof loading?.onCancel).toBe('function');
+
+    await loading?.onCancel?.();
+    await vi.waitFor(() => {
+      expect(controller.getState().loading).toBe(false);
+    });
+    expect(controller.getState().error).toBeUndefined();
+    expect(
+      h.backgroundRequests.some((r) => r.type === 'DUOVOCAB_CANCEL_JOB' && r.kind === 'sync'),
+    ).toBe(true);
+  });
 });

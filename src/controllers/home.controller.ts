@@ -9,7 +9,11 @@ import {
 } from '../models/settings';
 import {
   GOOGLE_SESSION_EXPIRED_MESSAGE,
+  isOperationCancelledError,
+  OperationCancelledError,
+  throwIfOperationCancelled,
   toFriendlyGoogleAuthError,
+  type BackgroundCancelJobResponse,
   type BackgroundGoogleAuthResponse,
   type BackgroundJobResponse,
   type BackgroundJobsStatusResponse,
@@ -173,6 +177,9 @@ export class HomeController {
   private readonly userAgent?: string;
   private readonly listeners = new Set<(state: HomeState) => void>();
   private state: HomeState;
+  private activeAbortController: AbortController | null = null;
+  private activeCancelKind: 'export' | 'sync' | null = null;
+  private hydratedSyncRunning = false;
 
   constructor(ctx: ControllerContext, options: HomeControllerOptions = {}) {
     this.ctx = ctx;
@@ -225,16 +232,95 @@ export class HomeController {
     }
   }
 
-  private setLoading(loading: boolean, label?: string, error?: string): void {
+  private setLoading(
+    loading: boolean,
+    label?: string,
+    error?: string,
+    cancelOpts?: { readonly cancellable?: boolean; readonly onCancel?: () => void },
+  ): void {
+    const normalizedStateError = error === '' ? undefined : error;
     this.setState({
       loading,
-      ...(error !== undefined ? { error } : loading ? { error: undefined } : {}),
+      ...(error !== undefined ? { error: normalizedStateError } : loading ? { error: undefined } : {}),
     });
     this.ctx.onLoadingChange({
       loading,
       ...(label !== undefined ? { label } : {}),
       ...(error !== undefined ? { error } : loading ? { error: '' } : {}),
+      ...(loading && cancelOpts?.cancellable
+        ? {
+            cancellable: true,
+            ...(cancelOpts.onCancel ? { onCancel: cancelOpts.onCancel } : {}),
+          }
+        : {}),
     });
+  }
+
+  private beginCancellableOperation(kind: 'export' | 'sync', label: string): AbortController {
+    this.activeAbortController = new AbortController();
+    this.activeCancelKind = kind;
+    this.hydratedSyncRunning = false;
+    this.setLoading(true, label, undefined, {
+      cancellable: true,
+      onCancel: () => {
+        void this.cancelActiveOperation();
+      },
+    });
+    return this.activeAbortController;
+  }
+
+  private clearActiveOperation(controller?: AbortController): void {
+    if (controller && this.activeAbortController !== controller) {
+      return;
+    }
+    this.activeAbortController = null;
+    this.activeCancelKind = null;
+    this.hydratedSyncRunning = false;
+  }
+
+  async cancelActiveOperation(): Promise<void> {
+    const kind = this.activeCancelKind;
+    const wasHydrated = this.hydratedSyncRunning;
+    const controller = this.activeAbortController;
+    if (!kind && !controller) {
+      return;
+    }
+
+    if (controller && !controller.signal.aborted) {
+      controller.abort(new OperationCancelledError());
+    }
+
+    if (kind === 'export') {
+      try {
+        await this.ctx.sendBackgroundMessage<BackgroundCancelJobResponse>({
+          type: 'DUOVOCAB_CANCEL_JOB',
+          kind: 'duolingo_fetch',
+        });
+      } catch {
+        // Non-fatal; local AbortController already prevents downloads and ignores results
+      }
+      return;
+    }
+
+    if (kind === 'sync' && (this.ctx.runBackgroundJobs || wasHydrated)) {
+      let cancelRes: BackgroundCancelJobResponse | undefined;
+      try {
+        cancelRes = await this.ctx.sendBackgroundMessage<BackgroundCancelJobResponse>({
+          type: 'DUOVOCAB_CANCEL_JOB',
+          kind: 'sync',
+        });
+      } catch {
+        // Non-fatal; fall through for hydrated cleanup
+      }
+      if (wasHydrated) {
+        this.clearActiveOperation();
+        if (cancelRes && !cancelRes.ok && cancelRes.error) {
+          this.setLoading(false, undefined, cancelRes.error);
+        } else {
+          this.setLoading(false, undefined, '');
+        }
+      }
+    }
   }
 
   async setAccordionState(sectionId: string, expanded: boolean): Promise<Record<string, boolean>> {
@@ -330,7 +416,14 @@ export class HomeController {
           if (jobsRes?.ok) {
             const syncJob = jobsRes.jobs.sync;
             if (syncJob?.status === 'running') {
-              this.setLoading(true, 'Syncing vocabulary...');
+              this.activeCancelKind = 'sync';
+              this.hydratedSyncRunning = true;
+              this.setLoading(true, 'Syncing vocabulary...', undefined, {
+                cancellable: true,
+                onCancel: () => {
+                  void this.cancelActiveOperation();
+                },
+              });
             } else if (syncJob?.status === 'succeeded' && syncJob.message) {
               this.setState({
                 syncStatusMessage: syncJob.message,
@@ -624,12 +717,14 @@ export class HomeController {
   private async fetchActiveCourseLexemes(
     course: DuolingoCourse | null,
     settings: AppSettings,
+    signal?: AbortSignal,
   ): Promise<{
     readonly lexemes: readonly DuolingoLexeme[];
     readonly duolingoCheckSkipped: boolean;
     readonly skipReason?: string;
     readonly warning?: string;
   }> {
+    throwIfOperationCancelled(signal);
     const fromLanguage = course?.fromLanguage ?? settings.selectedFromLanguage;
     const learningLanguage = course?.learningLanguage ?? settings.selectedLearningLanguage;
 
@@ -648,6 +743,7 @@ export class HomeController {
     });
 
     if (response.ok) {
+      throwIfOperationCancelled(signal);
       return {
         lexemes: response.lexemes,
         duolingoCheckSkipped: false,
@@ -655,7 +751,12 @@ export class HomeController {
       };
     }
 
+    if (response.cancelled) {
+      throw new OperationCancelledError();
+    }
+
     if (!response.authenticated) {
+      throwIfOperationCancelled(signal);
       this.setState({
         authenticated: false,
         authMessage: response.error,
@@ -671,10 +772,12 @@ export class HomeController {
   }
 
   async sync(): Promise<boolean> {
-    this.setLoading(true, 'Syncing vocabulary...');
+    const controller = this.beginCancellableOperation('sync', 'Syncing vocabulary...');
+    const { signal } = controller;
     try {
       const settings = await this.ctx.storageRepo.getSettings();
       let connections = await this.ctx.storageRepo.getConnectionState();
+      throwIfOperationCancelled(signal);
 
       const isFirefoxAndroid =
         this.state.platform.isFirefoxMobile && !this.state.platform.isIos;
@@ -716,6 +819,11 @@ export class HomeController {
         ) {
           await this.ctx.onConnectionsChanged(latestConnections);
         }
+        if (jobRes.cancelled || jobRes.job.status === 'cancelled') {
+          this.setState({ settings, connections: latestConnections });
+          this.setLoading(false, undefined, '');
+          return false;
+        }
         if (!jobRes.ok) {
           const msg = toFriendlyGoogleAuthError(jobRes.error, 'Vocabulary sync failed.');
           this.setState({ settings, connections: latestConnections });
@@ -734,12 +842,13 @@ export class HomeController {
       }
 
       connections = await this.ensureFreshGoogleConnection(connections);
+      throwIfOperationCancelled(signal);
       const effectiveConnections =
         ankiEnabled === connections.ankiConnectConnected
           ? connections
           : { ...connections, ankiConnectConnected: false };
       const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
-        await this.fetchActiveCourseLexemes(this.state.activeCourse, settings);
+        await this.fetchActiveCourseLexemes(this.state.activeCourse, settings, signal);
 
       const result = await this.ctx.syncService.sync({
         courseKey,
@@ -749,6 +858,7 @@ export class HomeController {
         connections: effectiveConnections,
         duolingoCheckSkipped,
         ...(skipReason ? { duolingoSkipReason: skipReason } : {}),
+        signal,
       });
 
       const latestConnections = await this.ctx.storageRepo.getConnectionState();
@@ -781,6 +891,10 @@ export class HomeController {
       this.setLoading(false, undefined, '');
       return true;
     } catch (err) {
+      if (isOperationCancelledError(err)) {
+        this.setLoading(false, undefined, '');
+        return false;
+      }
       if (err instanceof GoogleAuthError) {
         const cleared = await this.ctx.storageRepo.clearGoogleTokenOnly();
         this.setState({ connections: cleared });
@@ -796,6 +910,8 @@ export class HomeController {
       const msg = formatErrorMessage(err, 'Vocabulary sync failed.');
       this.setLoading(false, undefined, msg);
       return false;
+    } finally {
+      this.clearActiveOperation(controller);
     }
   }
 
@@ -842,10 +958,12 @@ export class HomeController {
   }
 
   async exportFormat(format: ExportFormat): Promise<ExportResult | null> {
-    this.setLoading(true, `Exporting ${format.toUpperCase()}...`);
+    const controller = this.beginCancellableOperation('export', `Exporting ${format.toUpperCase()}...`);
+    const { signal } = controller;
     try {
       const settings = await this.ctx.storageRepo.getSettings();
       let connections = await this.ctx.storageRepo.getConnectionState();
+      throwIfOperationCancelled(signal);
 
       const courseKey = resolveCourseKey(this.state.activeCourse, settings);
       const learningLanguage = resolveLearningLanguage(this.state.activeCourse, settings);
@@ -854,6 +972,7 @@ export class HomeController {
       const { lexemes, duolingoCheckSkipped } = await this.fetchActiveCourseLexemes(
         this.state.activeCourse,
         settings,
+        signal,
       );
 
       let exportEntries: readonly VocabEntry[];
@@ -868,6 +987,7 @@ export class HomeController {
               courseKey,
             )
           : await this.ctx.sheetsRepo.ensureDuovocabSpreadsheet(accessToken, courseKey);
+        throwIfOperationCancelled(signal);
 
         if (
           connections.googleSpreadsheetId !== meta.spreadsheetId ||
@@ -892,6 +1012,7 @@ export class HomeController {
           meta.spreadsheetId,
           meta.sheetTitle,
         );
+        throwIfOperationCancelled(signal);
         const sheetEntries = parseSpreadsheetRows(rows, {
           learningLanguage,
           customRomanizedKeys: new Set(cache.customRomanizedKeys ?? []),
@@ -924,6 +1045,7 @@ export class HomeController {
         ...(learningLanguage ? { learningLanguage } : {}),
       };
 
+      throwIfOperationCancelled(signal);
       let result: ExportResult;
       if (format === 'apkg') {
         result = await buildApkgExport(exportEntries, exportOptions);
@@ -935,11 +1057,16 @@ export class HomeController {
         result = buildDelimitedExport(exportEntries, '\t', exportOptions);
       }
 
+      throwIfOperationCancelled(signal);
       downloadBlob(result, this.downloader);
       this.setState({ settings, connections, error: undefined });
       this.setLoading(false, undefined, '');
       return result;
     } catch (err) {
+      if (isOperationCancelledError(err)) {
+        this.setLoading(false, undefined, '');
+        return null;
+      }
       if (err instanceof GoogleAuthError) {
         const cleared = await this.ctx.storageRepo.clearGoogleTokenOnly();
         this.setState({ connections: cleared });
@@ -955,6 +1082,8 @@ export class HomeController {
       const msg = formatErrorMessage(err, `Failed to export ${format.toUpperCase()}.`);
       this.setLoading(false, undefined, msg);
       return null;
+    } finally {
+      this.clearActiveOperation(controller);
     }
   }
 

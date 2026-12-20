@@ -30,6 +30,36 @@ export interface OperationStatus {
   readonly loading: boolean;
   readonly label?: string;
   readonly error?: string;
+  readonly cancellable?: boolean;
+  readonly onCancel?: () => void;
+}
+
+export class OperationCancelledError extends Error {
+  constructor(message = 'Operation cancelled.') {
+    super(message);
+    this.name = 'OperationCancelledError';
+  }
+}
+
+export function isOperationCancelledError(err: unknown): boolean {
+  if (err instanceof OperationCancelledError) {
+    return true;
+  }
+  if (typeof err === 'object' && err !== null && 'name' in err) {
+    const name = (err as { readonly name?: unknown }).name;
+    return name === 'OperationCancelledError' || name === 'AbortError';
+  }
+  return false;
+}
+
+export function throwIfOperationCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const reason: unknown = signal.reason;
+    if (isOperationCancelledError(reason)) {
+      throw reason;
+    }
+    throw new OperationCancelledError();
+  }
 }
 
 export const GOOGLE_OAUTH_TAB_OPENED_MESSAGE_TYPE = 'DUOVOCAB_OAUTH_TAB_OPENED';
@@ -58,7 +88,9 @@ export function toFriendlyGoogleAuthError(raw: unknown, fallback?: string): stri
 
 export type BackgroundJobKind = 'sync' | 'sanitize' | 'connect_google' | 'connect_anki';
 
-export type BackgroundJobStatus = 'running' | 'succeeded' | 'failed';
+export type BackgroundCancelTarget = BackgroundJobKind | 'duolingo_fetch';
+
+export type BackgroundJobStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export interface BackgroundJobState {
   readonly kind: BackgroundJobKind;
@@ -78,7 +110,14 @@ export type BackgroundJobStateMap = Readonly<Partial<Record<BackgroundJobKind, B
 
 export interface BackgroundJobResponse {
   readonly ok: boolean;
+  readonly cancelled?: boolean;
   readonly job: BackgroundJobState;
+  readonly error?: string;
+}
+
+export interface BackgroundCancelJobResponse {
+  readonly ok: boolean;
+  readonly cancelled: boolean;
   readonly error?: string;
 }
 
@@ -112,7 +151,8 @@ export type BackgroundRequest =
       readonly courseKey: string;
     }
   | { readonly type: 'DUOVOCAB_CONNECT_ANKI' }
-  | { readonly type: 'DUOVOCAB_GET_ACTIVE_JOBS' };
+  | { readonly type: 'DUOVOCAB_GET_ACTIVE_JOBS' }
+  | { readonly type: 'DUOVOCAB_CANCEL_JOB'; readonly kind?: BackgroundCancelTarget };
 
 export type BackgroundGoogleAuthResponse =
   | { readonly ok: true; readonly accessToken: string; readonly expiresAt: number }

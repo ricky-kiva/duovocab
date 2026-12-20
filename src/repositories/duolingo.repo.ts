@@ -1,3 +1,4 @@
+import { isOperationCancelledError, OperationCancelledError, throwIfOperationCancelled } from '../models/sync';
 import { deduplicateLexemes, type DuolingoCourse, type DuolingoLexeme } from '../models/vocab';
 
 export type DuolingoContentRequest =
@@ -33,6 +34,7 @@ export type DuolingoLexemesResponse =
   | {
       readonly ok: false;
       readonly authenticated: boolean;
+      readonly cancelled?: boolean;
       readonly error: string;
     };
 
@@ -156,6 +158,46 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
+  });
+}
+
+async function sleepWithSignal(
+  ms: number,
+  sleep: (ms: number) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!signal) {
+    await sleep(ms);
+    return;
+  }
+  throwIfOperationCancelled(signal);
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onAbort = (): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      const reason: unknown = signal.reason;
+      reject(isOperationCancelledError(reason) ? reason : new OperationCancelledError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    sleep(ms).then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      },
+    );
   });
 }
 
@@ -1035,7 +1077,7 @@ export async function fetchCourseLexemesAutoSwitch(
         },
       );
       if (!doesCoursePairMatch(switchedContext.currentCoursePair, fromLanguage, learningLanguage)) {
-        await sleep(250);
+        await sleepWithSignal(250, sleep, opts.signal);
         switchedContext = await fetchCourseContextDirect(
           userId,
           fromLanguage,
@@ -1187,7 +1229,7 @@ export async function fetchCourseLexemesWithContext(
             candidate.headers?.get('Retry-After') ?? null,
           );
           const delayMs = retryAfterMs ?? baseBackoffMs * 2 ** attempt;
-          await sleep(delayMs);
+          await sleepWithSignal(delayMs, sleep, opts?.signal);
           continue;
         }
         throw new Error(
@@ -1259,7 +1301,7 @@ export async function fetchCourseLexemesWithContext(
     }
 
     offset = nextOffset;
-    await sleep(computeJitterDelay(minJitterMs, maxJitterMs, random));
+    await sleepWithSignal(computeJitterDelay(minJitterMs, maxJitterMs, random), sleep, opts?.signal);
   }
 
   return {
@@ -1612,6 +1654,7 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
   ): Promise<DuolingoLexemesResponse> {
     const auth = await this.resolveAuthFromCookies();
     if (auth) {
+      throwIfOperationCancelled(opts?.signal);
       // Prefer an open same-origin duolingo.com tab when available so POST requests carry
       // Origin: https://www.duolingo.com (avoiding cross-origin 403 CSRF rejections in SW fetch).
       const canUseTabFirst = !opts?.fetchFn;
@@ -1707,6 +1750,10 @@ export class DefaultDuolingoRepository implements DuolingoRepository {
           ...(autoResult.warning !== undefined ? { warning: autoResult.warning } : {}),
         };
       } catch (err) {
+        if (isOperationCancelledError(err) || opts?.signal?.aborted) {
+          // Rethrow cancel and preserve real errors (e.g. course restore failure) without DOM fallback
+          throw err;
+        }
         if (err instanceof DuolingoAuthError) {
           if (!canUseTabFirst && !didSwitch) {
             const tabResponse = await this.sendMessageToOpenDuolingoTab({

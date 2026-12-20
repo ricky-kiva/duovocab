@@ -167,6 +167,14 @@ html.platform-firefox-mobile body {
 }
 
 /* Global Loading Bar / Indicator */
+.global-loading-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
 .global-loading {
   display: inline-flex;
   align-items: center;
@@ -177,8 +185,38 @@ html.platform-firefox-mobile body {
   color: var(--color-primary-pressed);
   font-size: 12px;
   font-weight: 700;
-  max-width: 190px;
+  max-width: 170px;
   flex-shrink: 0;
+}
+
+.global-loading-cancel {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background-color: var(--color-cardinal);
+  color: var(--color-canvas);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.global-loading-cancel:hover:not(:disabled) {
+  background-color: #ea2b2b;
+}
+
+.global-loading-cancel:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.global-loading-cancel:disabled {
+  opacity: 0.65;
+  cursor: default;
 }
 
 .global-loading.is-icon-only {
@@ -266,6 +304,7 @@ html.platform-firefox-mobile body {
 .btn-primary:focus-visible,
 .btn-secondary:focus-visible,
 .btn-danger:focus-visible,
+.global-loading-cancel:focus-visible,
 .language-chip:focus-visible,
 .text-input:focus-visible,
 .select-input:focus-visible,

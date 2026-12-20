@@ -911,4 +911,65 @@ describe('Popup shell integration with real Home, Spreadsheet, and Settings view
       );
     });
   });
+
+  it('shows red cancel badge next to #global-loading only when cancellable and invokes onCancel cleanly', async () => {
+    loadPopupHtmlIntoDocument(document);
+    const globalLoading = document.getElementById('global-loading') as HTMLElement;
+    const cancelBtn = document.getElementById('global-loading-cancel') as HTMLButtonElement;
+    const globalError = document.getElementById('global-error') as HTMLElement;
+
+    expect(cancelBtn).not.toBeNull();
+    expect(cancelBtn.hidden).toBe(true);
+    expect(globalLoading.parentElement?.contains(cancelBtn)).toBe(true);
+
+    const harness = createHarness();
+    activeShell = await initPopupShell(document, {
+      storageRepo: harness.storageRepo,
+      duolingoRepo: harness.duolingoRepo,
+      sheetsRepo: harness.sheetsRepo,
+      ankiRepo: harness.ankiRepo,
+      syncService: harness.syncService,
+      sendBackgroundMessage: harness.sendBackgroundMessage,
+    });
+
+    // Non-cancellable loading keeps cancel badge hidden
+    activeShell.context.onLoadingChange({ loading: true, label: 'Loading settings...' });
+    expect(globalLoading.hidden).toBe(false);
+    expect(cancelBtn.hidden).toBe(true);
+
+    // Cancellable loading shows cancel badge next to loading pill
+    const onCancel = vi.fn();
+    activeShell.context.onLoadingChange({
+      loading: true,
+      label: 'Exporting CSV...',
+      cancellable: true,
+      onCancel,
+    });
+    expect(globalLoading.hidden).toBe(false);
+    expect(cancelBtn.hidden).toBe(false);
+    expect(cancelBtn.disabled).toBe(false);
+    expect(cancelBtn.getAttribute('aria-label')).toContain('Cancel');
+
+    // Clicking invokes onCancel once and disables button while aborting
+    cancelBtn.click();
+    cancelBtn.click();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(cancelBtn.disabled).toBe(true);
+
+    // Silent abort leaves no global error banner and hides + resets button
+    activeShell.context.onLoadingChange({ loading: false, error: '' });
+    expect(globalLoading.hidden).toBe(true);
+    expect(cancelBtn.hidden).toBe(true);
+    expect(cancelBtn.disabled).toBe(false);
+    expect(globalError.hidden).toBe(true);
+    expect(globalError.textContent).toBe('');
+
+    // Real errors still display in #global-error
+    activeShell.context.onLoadingChange({
+      loading: false,
+      error: 'Failed to restore your active Duolingo course.',
+    });
+    expect(globalError.hidden).toBe(false);
+    expect(globalError.textContent).toBe('Failed to restore your active Duolingo course.');
+  });
 });

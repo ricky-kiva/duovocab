@@ -18,16 +18,30 @@
           </h1>
         </div>
 
-        <div
-          id="global-loading"
-          class="global-loading is-icon-only is-hidden"
-          role="status"
-          aria-live="polite"
-          aria-label="Loading"
-          hidden
-        >
-          <span class="spinner" aria-hidden="true"></span>
-          <span id="global-loading-label" class="global-loading-label is-hidden" hidden></span>
+        <div class="global-loading-group">
+          <div
+            id="global-loading"
+            class="global-loading is-icon-only is-hidden"
+            role="status"
+            aria-live="polite"
+            aria-label="Loading"
+            hidden
+          >
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="global-loading-label" class="global-loading-label is-hidden" hidden></span>
+          </div>
+          <button
+            id="global-loading-cancel"
+            class="global-loading-cancel is-hidden"
+            type="button"
+            aria-label="Cancel"
+            title="Cancel"
+            hidden
+          >
+            <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false">
+              <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
       </header>
 

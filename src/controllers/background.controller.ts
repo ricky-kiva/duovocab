@@ -6,7 +6,11 @@ import {
 import {
   GOOGLE_OAUTH_TAB_OPENED_MESSAGE_TYPE,
   GOOGLE_SESSION_EXPIRED_MESSAGE,
+  isOperationCancelledError,
+  OperationCancelledError,
   toFriendlyGoogleAuthError,
+  type BackgroundCancelJobResponse,
+  type BackgroundCancelTarget,
   type BackgroundGoogleAuthResponse,
   type BackgroundJobKind,
   type BackgroundJobResponse,
@@ -43,6 +47,7 @@ export type BackgroundResponse =
   | DuolingoAuthResponse
   | DuolingoLexemesResponse
   | BackgroundJobResponse
+  | BackgroundCancelJobResponse
   | BackgroundJobsStatusResponse;
 
 export interface IdentityApiLike {
@@ -466,6 +471,46 @@ async function launchTabOAuthFlow(params: {
 
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const activeBackgroundJobs = new Map<BackgroundJobKind, Promise<BackgroundJobResponse>>();
+const activeJobControllers = new Map<BackgroundJobKind, AbortController>();
+const activeDuolingoFetchControllers = new Set<AbortController>();
+
+const VALID_CANCEL_TARGETS = new Set<string>([
+  'sync',
+  'sanitize',
+  'connect_google',
+  'connect_anki',
+  'duolingo_fetch',
+]);
+
+function cancelActiveTargets(kind?: BackgroundCancelTarget): boolean {
+  let cancelled = false;
+  if (kind === undefined || kind === 'duolingo_fetch') {
+    for (const controller of activeDuolingoFetchControllers) {
+      if (!controller.signal.aborted) {
+        controller.abort(new OperationCancelledError());
+        cancelled = true;
+      }
+    }
+  }
+  if (kind === 'duolingo_fetch') {
+    return cancelled;
+  }
+  if (kind !== undefined) {
+    const controller = activeJobControllers.get(kind);
+    if (controller && !controller.signal.aborted) {
+      controller.abort(new OperationCancelledError());
+      cancelled = true;
+    }
+    return cancelled;
+  }
+  for (const controller of activeJobControllers.values()) {
+    if (!controller.signal.aborted) {
+      controller.abort(new OperationCancelledError());
+      cancelled = true;
+    }
+  }
+  return cancelled;
+}
 
 export function isBackgroundRequest(message: unknown): message is BackgroundRequest {
   if (!isRecord(message) || typeof message.type !== 'string') {
@@ -476,6 +521,14 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
     message.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH' ||
     message.type === 'DUOVOCAB_CONNECT_ANKI' ||
     message.type === 'DUOVOCAB_GET_ACTIVE_JOBS'
+  ) {
+    return true;
+  }
+
+  if (
+    message.type === 'DUOVOCAB_CANCEL_JOB' &&
+    (message.kind === undefined ||
+      (typeof message.kind === 'string' && VALID_CANCEL_TARGETS.has(message.kind)))
   ) {
     return true;
   }
@@ -848,6 +901,7 @@ async function fetchDuolingoLexemesInBackground(
   fromLanguage: string | undefined,
   learningLanguage: string | undefined,
   duolingoRepo: DuolingoRepository,
+  signal?: AbortSignal,
 ): Promise<{
   readonly lexemes: readonly DuolingoLexeme[];
   readonly duolingoCheckSkipped: boolean;
@@ -859,13 +913,20 @@ async function fetchDuolingoLexemesInBackground(
   }
   try {
     await ensureDuolingoOriginHeaderRule();
-    const res = await duolingoRepo.fetchLearnedLexemes(fromLanguage, learningLanguage);
+    const res = await duolingoRepo.fetchLearnedLexemes(
+      fromLanguage,
+      learningLanguage,
+      signal ? { signal } : undefined,
+    );
     if (res.ok) {
       return {
         lexemes: res.lexemes,
         duolingoCheckSkipped: false,
         ...(res.warning !== undefined ? { warning: res.warning } : {}),
       };
+    }
+    if (res.cancelled) {
+      throw new OperationCancelledError();
     }
     if (!res.authenticated) {
       return {
@@ -876,6 +937,9 @@ async function fetchDuolingoLexemesInBackground(
     }
     throw new Error(res.error || 'Failed to fetch Duolingo learned vocabulary.');
   } catch (err) {
+    if (isOperationCancelledError(err)) {
+      throw err;
+    }
     if (err instanceof DuolingoAuthError) {
       return {
         lexemes: [],
@@ -892,12 +956,15 @@ async function runTrackedBackgroundJob(
   courseKey: string | undefined,
   storageRepo: StorageRepository,
   nowFn: () => number,
-  executor: () => Promise<Omit<BackgroundJobState, 'kind' | 'startedAt' | 'finishedAt'>>,
+  executor: (signal: AbortSignal) => Promise<Omit<BackgroundJobState, 'kind' | 'startedAt' | 'finishedAt'>>,
 ): Promise<BackgroundJobResponse> {
   const existing = activeBackgroundJobs.get(kind);
   if (existing) {
     return existing;
   }
+
+  const abortController = new AbortController();
+  activeJobControllers.set(kind, abortController);
 
   const startedAt = nowFn();
   const runningState: BackgroundJobState = {
@@ -915,7 +982,7 @@ async function runTrackedBackgroundJob(
     }
 
     try {
-      const outcome = await executor();
+      const outcome = await executor(abortController.signal);
       const finishedState: BackgroundJobState = {
         kind,
         startedAt,
@@ -930,10 +997,30 @@ async function runTrackedBackgroundJob(
       }
       return {
         ok: finishedState.status === 'succeeded',
+        ...(finishedState.status === 'cancelled' ? { cancelled: true } : {}),
         job: finishedState,
         ...(finishedState.error !== undefined ? { error: finishedState.error } : {}),
       };
     } catch (err) {
+      if (isOperationCancelledError(err)) {
+        const cancelledState: BackgroundJobState = {
+          kind,
+          status: 'cancelled',
+          startedAt,
+          finishedAt: nowFn(),
+          ...(courseKey !== undefined ? { courseKey } : {}),
+        };
+        try {
+          await storageRepo.saveBackgroundJob(cancelledState);
+        } catch {
+          // Non-fatal
+        }
+        return {
+          ok: false,
+          cancelled: true,
+          job: cancelledState,
+        };
+      }
       const errorText =
         err instanceof GoogleAuthError
           ? toFriendlyGoogleAuthError(err, GOOGLE_SESSION_EXPIRED_MESSAGE)
@@ -960,6 +1047,9 @@ async function runTrackedBackgroundJob(
       };
     } finally {
       activeBackgroundJobs.delete(kind);
+      if (activeJobControllers.get(kind) === abortController) {
+        activeJobControllers.delete(kind);
+      }
     }
   })();
 
@@ -990,19 +1080,37 @@ export async function handleBackgroundRequest(
     }
   }
 
+  if (request.type === 'DUOVOCAB_CANCEL_JOB') {
+    const cancelled = cancelActiveTargets(request.kind);
+    return { ok: true, cancelled };
+  }
+
   if (request.type === 'DUOVOCAB_FETCH_DUOLINGO') {
+    const fetchController = new AbortController();
+    activeDuolingoFetchControllers.add(fetchController);
     try {
       await ensureDuolingoOriginHeaderRule();
       return await duolingoRepo.fetchLearnedLexemes(
         request.fromLanguage,
         request.learningLanguage,
+        { signal: fetchController.signal },
       );
     } catch (err) {
+      if (isOperationCancelledError(err)) {
+        return {
+          ok: false,
+          authenticated: true,
+          cancelled: true,
+          error: '',
+        };
+      }
       return {
         ok: false,
         authenticated: !(err instanceof DuolingoAuthError),
         error: err instanceof Error ? err.message : String(err),
       };
+    } finally {
+      activeDuolingoFetchControllers.delete(fetchController);
     }
   }
 
@@ -1104,7 +1212,7 @@ export async function handleBackgroundRequest(
   }
 
   if (request.type === 'DUOVOCAB_RUN_SYNC') {
-    return runTrackedBackgroundJob('sync', request.courseKey, storageRepo, nowFn, async () => {
+    return runTrackedBackgroundJob('sync', request.courseKey, storageRepo, nowFn, async (signal) => {
       const settings = await storageRepo.getSettings();
       let connections = await storageRepo.getConnectionState();
       const platform = detectPlatform(deps.userAgent);
@@ -1126,7 +1234,7 @@ export async function handleBackgroundRequest(
       const fromLanguage = request.fromLanguage ?? settings.selectedFromLanguage;
       const learningLanguage = request.learningLanguage ?? settings.selectedLearningLanguage ?? '';
       const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
-        await fetchDuolingoLexemesInBackground(fromLanguage, learningLanguage, duolingoRepo);
+        await fetchDuolingoLexemesInBackground(fromLanguage, learningLanguage, duolingoRepo, signal);
 
       const syncService =
         deps.syncService ?? new SyncService({ storageRepo, sheetsRepo, ankiRepo });
@@ -1138,6 +1246,7 @@ export async function handleBackgroundRequest(
         connections: effectiveConnections,
         duolingoCheckSkipped,
         ...(skipReason ? { duolingoSkipReason: skipReason } : {}),
+        signal,
       });
 
       const parts: string[] = [];
@@ -1338,6 +1447,8 @@ export function registerBackgroundMessageListener(deps: BackgroundHandlerDeps = 
             } satisfies DuolingoLexemesResponse);
           } else if (message.type === 'DUOVOCAB_GET_ACTIVE_JOBS') {
             sendResponse({ ok: true, jobs: {} } satisfies BackgroundJobsStatusResponse);
+          } else if (message.type === 'DUOVOCAB_CANCEL_JOB') {
+            sendResponse({ ok: false, cancelled: false, error: messageText } satisfies BackgroundCancelJobResponse);
           } else {
             const kind: BackgroundJobKind =
               message.type === 'DUOVOCAB_RUN_SYNC'
