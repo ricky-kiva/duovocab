@@ -20,28 +20,28 @@ Browser extension to export your learned Duolingo words to Anki, Google Sheets, 
 
 | Browser | Minimum Version | Notes |
 | --- | --- | --- |
-| Google Chrome (Desktop) | `>= 107`\* | Google Sheets sync and AnkiConnect desktop sync |
-| Mozilla Firefox (Desktop) | `>= 140.0` | Google Sheets sync and AnkiConnect desktop sync |
-| Mozilla Firefox (Android) | `>= 142.0` | Popup and `Extensions -> Duovocab -> Settings`; tab-based Google sign-in; manual `.apkg` export only (no AnkiConnect auto-sync) |
+| Google Chrome (Desktop) | `>= 107`\* | Google Sheets and AnkiConnect desktop sync |
+| Mozilla Firefox (Desktop) | `>= 140.0` | Google Sheets and AnkiConnect desktop sync |
+| Mozilla Firefox (Android) | `>= 142.0` | Popup and `Extensions -> Duovocab -> Settings`; manual `.apkg` export only (no AnkiConnect sync) |
 
-\*Based on Vite 7's default build target (`manifest.json` does not set `minimum_chrome_version`).
+\*Not pinned in `manifest.json`; reflects the build target.
 
 **Not included in V1:** Opera, iOS Safari, AnkiWeb login, non-Korean Simplify Romanization, and audio in `.apkg` files.
 
 ## Features
 
-- **Duolingo Extraction:** Uses your logged-in `duolingo.com` session with `350–750ms` request jitter, retry backoff on `429`/`5xx`, a fallback on `/practice-hub/words`, and automatic course switch-and-restore for inactive courses ([ADR 0001](docs/adr/0001-duolingo-course-switch-restore.md)).
+- **Duolingo Extraction:** Uses your logged-in Duolingo session, adds delays and retries to avoid rate limits, falls back to the Practice Hub Words page if needed, and switches back automatically after reading inactive courses ([ADR 0001](docs/adr/0001-duolingo-course-switch-restore.md)).
 - **Romanization:** Added only for non-Roman scripts and can be turned off in **Settings**. Korean **Simplify Romanization** converts `ㅓ→ô`, `ㅕ→yô`, `ㅡ→ē`, `ㅐ→ê`, `ㅒ→yê`, `ㅙ→wê`, word-final `ㅢ→e`, and word-medial `ㅢ→ēi`. Changes apply on the next **Sanitize** or **Sync**.
-- **Exports:** **CSV**, **XLSX**, **APKG**, and **TSV** (**TSV** is hidden by default; visibility and order are customizable in **Settings**).
-- **Google Sheets (`SHEETS` tab):** Stores data at Drive `Duovocab/Duovocab` with one sheet per course (e.g., `EN -> KO`). Supports:
-  - Read-only `duo` tag sorted first and kept at the top of the sheet.
-  - Bulk add/remove tags by ascending or descending range (index starts at row `2`).
-  - **Sanitize** (removes incomplete rows and stale `duo` entries, updates romanization, re-sorts).
-  - **Fill Romanization** (shown only for non-Roman courses).
-  - **Import** (`.csv`, `.tsv`, `.xlsx`, `.xls`) with `.csv` and `.xlsx` templates.
-- **Sync & Field Priority:** Incremental sync (new words only) applies to Duolingo words; connected Google Sheets edits are always synced. For Duolingo words, Duolingo owns **Word** and **Translation**, while Sheets owns **Tags** and customized **Romanization**. Toggle **Also export non-Duolingo words** to include manual rows.
-- **Anki (Desktop):** Uses AnkiConnect (`http://127.0.0.1:8765`), creates one deck per language (`<Language> [<Deck Title>]`, e.g., `Korean [Duovocab]`), uses **Basic (and reversed card)**, and puts romanization in `<summary style="font-size: 0.8em;">` on the back.
-- **Runs in Background:** Sync, sanitize, and Google sign-in continue even if you close the popup.
+- **Exports:** **CSV**, **XLSX**, **APKG**, and **TSV** (**TSV** is hidden by default; customize order and visibility in **Settings**).
+- **Google Sheets (`SHEETS` tab):** Uses `Duovocab/Duovocab` on Google Drive with one tab per course (e.g., `EN -> KO`):
+  - Keeps the read-only `duo` tag first and at the top of the sheet.
+  - Bulk add/remove tags by range (ascending or descending, starting at row `2`).
+  - **Sanitize** removes incomplete rows and outdated `duo` entries, updates romanization, and re-sorts.
+  - **Fill Romanization** appears only for non-Roman courses.
+  - **Import** supports `.csv`, `.tsv`, `.xlsx`, and `.xls` with `.csv` and `.xlsx` templates.
+- **Sync & Field Priority:** Incremental sync (new words only) applies to Duolingo words; connected Google Sheets edits always sync. For Duolingo words, Duolingo owns **Word** and **Translation**, while Sheets owns **Tags** and customized **Romanization**. Turn on **Also export non-Duolingo words** to include manual rows.
+- **Anki (Desktop):** Syncs through AnkiConnect into one deck per language (`<Language> [<Deck Title>]`, e.g., `Korean [Duovocab]`) using **Basic (and reversed card)**, with smaller romanization below the word on the back.
+- **Runs in Background:** Sync, sanitize, and Google sign-in continue if you close the popup.
 
 ## Quick Start
 
@@ -66,15 +66,15 @@ No `.env` file is needed; the public Google OAuth Client ID is in [src/models/se
 
 | Command | Purpose |
 | --- | --- |
-| `npm run build` | Build popup, content script, and background worker into `dist/` |
+| `npm run build` | Build the extension into `dist/` |
 | `npm run dev` | Watch-rebuild the popup |
 | `npm test` | Run unit, integration, performance, and BDD tests |
-| `npm run test:bdd` | Run Gherkin BDD tests (`tests/bdd`) |
-| `npm run test:e2e` | Run Chromium MV3 Playwright tests (`tests/e2e/extension.spec.ts`) |
-| `npm run typecheck` | Run TypeScript check (`tsc --noEmit`) |
+| `npm run test:bdd` | Run BDD tests |
+| `npm run test:e2e` | Run Chromium E2E tests |
+| `npm run typecheck` | Type-check TypeScript |
 | `npm run lint` | Run ESLint |
-| `npm run lint:ext` | Run `web-ext lint` on `dist/` |
-| `npm run verify:archive` | Build `.zip` and check contents, version, icon dimensions, and secrets |
+| `npm run lint:ext` | Lint `dist/` with `web-ext` |
+| `npm run verify:archive` | Build `.zip` and verify contents, version, icons, and secrets |
 
 ## Architecture
 
@@ -95,24 +95,22 @@ src/
 - **Specs:** [mission.md](specs/mission.md), [tech-stack.md](specs/tech-stack.md), [roadmap.md](specs/roadmap.md)
 - **Release checklist:** [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
 
-> Some lines in `specs/mission.md`, `specs/tech-stack.md`, and `docs/RELEASE_CHECKLIST.md` predate recent merges (e.g., Firefox Android AnkiConnectDroid removal, PR `#58–#66`). Treat source code, `package.json`, and `manifest.json` as authoritative.
+> Some older docs may lag behind recent merges; treat the code, `package.json`, and `manifest.json` as authoritative.
 
 ## CI & Releases
 
-- **CI** ([ci.yml](.github/workflows/ci.yml)): Runs `lint`, `typecheck`, `test`, `build`, `lint:ext`, `verify:archive`, `npm audit --omit=dev --audit-level=high`, and Chromium `e2e` on pushes/PRs to `main` (skips docs/markdown changes).
-- **Releases** ([release.yml](.github/workflows/release.yml)): On `v*` tags, checks version parity (`package.json` and `manifest.json`), runs quality checks, and publishes the `.zip` and `SHA256SUMS.txt` to GitHub Releases (prerelease if the tag contains `-`).
+- **CI** ([ci.yml](.github/workflows/ci.yml)): Checks pushes and PRs to `main` (skips docs-only changes).
+- **Releases** ([release.yml](.github/workflows/release.yml)): Publishes tagged `v*` builds to GitHub Releases after version and quality checks pass.
 
-## Security & Privacy
+## Privacy & Security
 
-- Permissions: `storage`, `identity`, `tabs`, `cookies`, `declarativeNetRequestWithHostAccess`.
-- Hosts: `duolingo.com`, `googleapis.com`, `sheets.googleapis.com`, `http://127.0.0.1:8765/*`.
-- Local `assets/sql-wasm.wasm` under `script-src 'self' 'wasm-unsafe-eval'; object-src 'self';`.
-- `data_collection_permissions.required: ["none"]`; no Duolingo passwords or OAuth secrets stored or committed.
-- Escapes HTML in Anki cards and enforces safe HTTPS URLs on sheet links.
+- Only accesses Duolingo, Google Drive/Sheets, and local AnkiConnect.
+- Collects no user data and stores no Duolingo passwords or OAuth secrets.
+- Escapes card text in Anki and restricts sheet links to HTTPS.
 
 ## Contributing
 
-1. Create an issue for the change.
+1. Create an issue.
 2. Branch from `main` (`feat/...`, `fix/...`, `docs/...`).
-3. Commit with `<type>: <short description>`, add/update tests, and run `lint`, `typecheck`, `test`, and `build`.
+3. Commit as `<type>: <summary>`, add or update tests, and run `lint`, `typecheck`, `test`, and `build`.
 4. Open a PR linked to the issue. See [AGENTS.md](AGENTS.md) for full workflow rules.
