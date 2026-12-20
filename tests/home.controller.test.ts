@@ -602,55 +602,101 @@ describe('HomeController & HomeView', () => {
     expect(vDesk.controller.getState().showAnkiGuide).toBe(false);
     vDesk.unmount();
 
-    // 2. Firefox Mobile (Android)
+    // 2. Firefox Mobile (Android): AnkiConnectDroid button, setup guide, and auto-sync are removed
     const fxMobileHarness = await createTestHarness({
       userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0',
-      ankiVersion: null,
+      ankiVersion: 6,
     });
     const cMobile = document.createElement('div');
     const vMobile = createHomeView(fxMobileHarness.ctx, fxMobileHarness.controllerOpts);
     vMobile.mount(cMobile);
     await flushMicrotasks();
 
-    // Must stay hidden on initial load even on Firefox Mobile
-    const guideMobile = cMobile.querySelector('#anki-guide') as HTMLElement;
-    expect(guideMobile.hidden).toBe(true);
+    expect(cMobile.querySelector('#btn-connect-anki')).toBeNull();
+    expect(cMobile.querySelector('#btn-connect-google')).not.toBeNull();
+    expect((cMobile.querySelector('#anki-guide') as HTMLElement).hidden).toBe(true);
+    expect(cMobile.querySelector('#anki-alt-note')).toBeNull();
+    expect(cMobile.textContent).not.toContain('AnkiConnectDroid');
+    expect(cMobile.textContent).not.toContain('AnkiconnectAndroid');
 
-    (cMobile.querySelector('#btn-connect-anki') as HTMLButtonElement).click();
-    await flushMicrotasks();
-
-    expect(guideMobile.hidden).toBe(false);
-    const mobileSteps = Array.from(guideMobile.querySelectorAll('ol li')).map(
-      (li) => li.textContent,
-    );
-    expect(mobileSteps).toEqual([
-      'Install AnkiConnectDroid.',
-      'Download the .apk file from the Assets section.',
-      'Follow its setup instructions.',
-    ]);
-    const droidLink = guideMobile.querySelector('ol li a') as HTMLAnchorElement | null;
-    expect(droidLink).not.toBeNull();
-    expect(droidLink?.textContent).toBe('AnkiConnectDroid');
-    expect(droidLink?.href).toBe('https://github.com/KamWithK/AnkiconnectAndroid/releases/latest');
-    expect(droidLink?.target).toBe('_blank');
-    expect(droidLink?.rel).toBe('noopener noreferrer');
-
-    const altNote = guideMobile.querySelector('#anki-alt-note') as HTMLElement | null;
-    expect(altNote).not.toBeNull();
-    expect(altNote?.hidden).toBe(false);
-    expect(altNote?.closest('ol')).toBeNull();
-    expect(altNote?.textContent).toBe('Alternatively, export the APKG and open it.');
-    expect(guideMobile.textContent).not.toContain('2055492159');
-
-    // Clicking "APKG" triggers APKG export directly
-    const apkgBtn = altNote?.querySelector('button.inline-action-btn') as HTMLButtonElement;
-    expect(apkgBtn).not.toBeNull();
-    expect(apkgBtn.textContent).toBe('APKG');
-    apkgBtn.click();
+    // Manual APKG export remains available on Firefox Mobile
+    const mobileApkgBtn = cMobile.querySelector(
+      '#export-buttons button[data-format="apkg"]',
+    ) as HTMLButtonElement | null;
+    expect(mobileApkgBtn).not.toBeNull();
+    mobileApkgBtn?.click();
     await vi.waitFor(() => {
       expect(fxMobileHarness.downloadedFiles.at(-1)?.filename).toMatch(/\.apkg$/);
     });
+
+    // checkAnki() is a no-op on Firefox Mobile and never opens the guide or hits AnkiConnect
+    vi.mocked(fxMobileHarness.ankiRepo.checkConnection).mockClear();
+    expect(await vMobile.controller.checkAnki()).toBe(false);
+    expect(fxMobileHarness.ankiRepo.checkConnection).not.toHaveBeenCalled();
+    expect(vMobile.controller.getState().showAnkiGuide).toBe(false);
+    expect((cMobile.querySelector('#anki-guide') as HTMLElement).hidden).toBe(true);
+
+    // Connecting Google Sheets alone hides the Connections section on Firefox Mobile
+    await fxMobileHarness.storageRepo.saveConnectionState({
+      googleSheetsConnected: true,
+      googleAccessToken: 'tok-mobile',
+      googleSpreadsheetId: 'sheet-mobile',
+      googleSheetTabs: { 'en->ko': 1 },
+    });
+    await vMobile.controller.init();
+    expect((cMobile.querySelector('#home-connections') as HTMLElement).hidden).toBe(true);
+    expect((cMobile.querySelector('#home-sync-section') as HTMLElement).hidden).toBe(false);
     vMobile.unmount();
+
+    // Even with stale ankiConnectConnected: true, Firefox Mobile hides Sync (without Sheets) and skips Anki auto-sync
+    const fxStaleHarness = await createTestHarness({
+      userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0',
+      ankiVersion: 6,
+      connections: {
+        googleSheetsConnected: false,
+        ankiConnectConnected: true,
+      },
+    });
+    const cStale = document.createElement('div');
+    const vStale = createHomeView(fxStaleHarness.ctx, fxStaleHarness.controllerOpts);
+    vStale.mount(cStale);
+    await flushMicrotasks();
+
+    expect(cStale.querySelector('#btn-connect-anki')).toBeNull();
+    expect((cStale.querySelector('#home-sync-section') as HTMLElement).hidden).toBe(true);
+    const staleSyncOk = await vStale.controller.sync();
+    expect(staleSyncOk).toBe(false);
+    expect(fxStaleHarness.ankiRepo.addNotes).not.toHaveBeenCalled();
+    vStale.unmount();
+
+    // When both Sheets and stale Anki flag exist on Firefox Mobile, sync runs Sheets only
+    const fxBothHarness = await createTestHarness({
+      userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0',
+      ankiVersion: 6,
+      connections: {
+        googleSheetsConnected: true,
+        googleAccessToken: 'tok-both',
+        googleSpreadsheetId: 'sheet-both',
+        googleSheetTabs: { 'en->ko': 1 },
+        ankiConnectConnected: true,
+      },
+    });
+    const syncSpy = vi.spyOn(fxBothHarness.ctx.syncService, 'sync');
+    const cBoth = document.createElement('div');
+    const vBoth = createHomeView(fxBothHarness.ctx, fxBothHarness.controllerOpts);
+    vBoth.mount(cBoth);
+    await flushMicrotasks();
+
+    expect(await vBoth.controller.sync()).toBe(true);
+    expect(syncSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connections: expect.objectContaining({
+          googleSheetsConnected: true,
+          ankiConnectConnected: false,
+        }),
+      }),
+    );
+    vBoth.unmount();
 
     // 3. iOS: keeps AnkiConnectDroid completely hidden
     const iosHarness = await createTestHarness({

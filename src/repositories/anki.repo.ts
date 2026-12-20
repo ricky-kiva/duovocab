@@ -464,7 +464,7 @@ export class DefaultAnkiRepository implements AnkiRepository {
         if (!isAnkiDuplicateError(err)) {
           throw err;
         }
-        // AnkiConnect/AnkiConnectDroid can reject a batch with
+        // AnkiConnect can reject a batch with
         // "['cannot create note because it is a duplicate']" instead of returning null entries.
         // Fall back per-note so non-duplicates are created and duplicates return null cleanly.
         if (serialized.length === 1) {
