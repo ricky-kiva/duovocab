@@ -1,11 +1,22 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   GOOGLE_SESSION_EXPIRED_MESSAGE,
   toFriendlyGoogleAuthError,
+  type BackgroundGoogleAuthResponse,
   type BackgroundJobResponse,
   type BackgroundJobsStatusResponse,
 } from '../src/models/sync';
-import { handleBackgroundRequest } from '../src/controllers/background.controller';
+import {
+  FIREFOX_OAUTH_REDIRECT_URI,
+  extractExtensionSenderTabId,
+  handleBackgroundRequest,
+  type TabsOAuthApiLike,
+  type TabsOAuthChangeInfo,
+  type TabsOAuthTab,
+} from '../src/controllers/background.controller';
 import { StorageRepository, type StorageBackend } from '../src/repositories/storage.repo';
 import type { AnkiRepository } from '../src/repositories/anki.repo';
 import type { DuolingoRepository } from '../src/repositories/duolingo.repo';
@@ -282,5 +293,236 @@ describe('background.controller', () => {
         }),
       }),
     );
+  });
+
+  it('derives FIREFOX_OAUTH_REDIRECT_URI deterministically from manifest gecko.id', () => {
+    const manifest = JSON.parse(readFileSync(resolve(process.cwd(), 'manifest.json'), 'utf8')) as {
+      browser_specific_settings?: { gecko?: { id?: string } };
+    };
+    const geckoId = manifest.browser_specific_settings?.gecko?.id ?? '';
+    const sha1 = createHash('sha1').update(geckoId).digest('hex');
+    expect(FIREFOX_OAUTH_REDIRECT_URI).toBe(`https://${sha1}.extensions.allizom.org/`);
+  });
+
+  it('falls back to tab-based Google OAuth with CSRF state check when browser.identity is unavailable', async () => {
+    function createMockTabsApi() {
+      const updatedListeners = new Set<
+        (tabId: number, changeInfo: TabsOAuthChangeInfo, tab: TabsOAuthTab) => void
+      >();
+      const removedListeners = new Set<(tabId: number) => void>();
+      let lastUrl = '';
+      const create = vi.fn(async (props: { url: string; active?: boolean }) => {
+        lastUrl = props.url;
+        return { id: 77, url: props.url };
+      });
+      const remove = vi.fn(async () => undefined);
+      const api: TabsOAuthApiLike = {
+        create,
+        remove,
+        addOnUpdatedListener: (fn) => updatedListeners.add(fn),
+        removeOnUpdatedListener: (fn) => updatedListeners.delete(fn),
+        addOnRemovedListener: (fn) => removedListeners.add(fn),
+        removeOnRemovedListener: (fn) => removedListeners.delete(fn),
+      };
+      return {
+        api,
+        create,
+        remove,
+        updatedListeners,
+        removedListeners,
+        getLastUrl: () => lastUrl,
+        emitUpdated: (tabId: number, url: string) => {
+          for (const fn of [...updatedListeners]) {
+            fn(tabId, { url, status: 'loading' }, { id: tabId, url });
+          }
+        },
+        emitRemoved: (tabId: number) => {
+          for (const fn of [...removedListeners]) {
+            fn(tabId);
+          }
+        },
+      };
+    }
+
+    // 1. Happy path: opens tab, rejects lookalike origin, accepts exact redirect + matching state, cleans up
+    const okTabs = createMockTabsApi();
+    const okPromise = handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: okTabs.api, now: () => 2_000_000 },
+    ) as Promise<BackgroundGoogleAuthResponse>;
+
+    await vi.waitFor(() => expect(okTabs.create).toHaveBeenCalledTimes(1));
+    const authUrl = new URL(okTabs.getLastUrl());
+    expect(authUrl.origin).toBe('https://accounts.google.com');
+    expect(authUrl.searchParams.get('redirect_uri')).toBe(FIREFOX_OAUTH_REDIRECT_URI);
+    expect(authUrl.searchParams.get('response_type')).toBe('token');
+    expect(authUrl.searchParams.get('prompt')).toBe('consent');
+    const state = authUrl.searchParams.get('state') ?? '';
+    expect(state.length).toBeGreaterThanOrEqual(32);
+
+    // Lookalike host must be ignored
+    const lookalike = `${FIREFOX_OAUTH_REDIRECT_URI.slice(0, -1)}.evil.com/#access_token=evil&state=${state}`;
+    okTabs.emitUpdated(77, lookalike);
+    expect(okTabs.remove).not.toHaveBeenCalled();
+
+    // Valid redirect with matching state succeeds and closes auth tab
+    okTabs.emitUpdated(
+      77,
+      `${FIREFOX_OAUTH_REDIRECT_URI}#access_token=tok-mobile-ok&expires_in=1800&state=${state}`,
+    );
+    const okRes = await okPromise;
+    expect(okRes).toEqual({
+      ok: true,
+      accessToken: 'tok-mobile-ok',
+      expiresAt: 2_000_000 + 1800 * 1000,
+    });
+    expect(okTabs.remove).toHaveBeenCalledWith(77);
+    expect(okTabs.updatedListeners.size).toBe(0);
+    expect(okTabs.removedListeners.size).toBe(0);
+
+    // 2. Mismatched CSRF state is rejected and cleans up
+    const badStateTabs = createMockTabsApi();
+    const badStatePromise = handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: badStateTabs.api },
+    ) as Promise<BackgroundGoogleAuthResponse>;
+    await vi.waitFor(() => expect(badStateTabs.create).toHaveBeenCalledTimes(1));
+    badStateTabs.emitUpdated(
+      77,
+      `${FIREFOX_OAUTH_REDIRECT_URI}#access_token=tok-attacker&expires_in=3600&state=wrong-state`,
+    );
+    const badStateRes = await badStatePromise;
+    expect(badStateRes.ok).toBe(false);
+    if (!badStateRes.ok) {
+      expect(badStateRes.error).toMatch(/state/i);
+      expect(badStateRes.error).not.toContain('tok-attacker');
+    }
+    expect(badStateTabs.remove).toHaveBeenCalledWith(77);
+    expect(badStateTabs.updatedListeners.size).toBe(0);
+
+    // 3. Closing auth tab cancels cleanly
+    const cancelTabs = createMockTabsApi();
+    const cancelPromise = handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: cancelTabs.api },
+    ) as Promise<BackgroundGoogleAuthResponse>;
+    await vi.waitFor(() => expect(cancelTabs.create).toHaveBeenCalledTimes(1));
+    cancelTabs.emitRemoved(77);
+    const cancelRes = await cancelPromise;
+    expect(cancelRes.ok).toBe(false);
+    if (!cancelRes.ok) {
+      expect(cancelRes.error).toMatch(/cancelled/i);
+    }
+    expect(cancelTabs.updatedListeners.size).toBe(0);
+    expect(cancelTabs.removedListeners.size).toBe(0);
+
+    // 4. Non-interactive refresh never opens a tab
+    const silentTabs = createMockTabsApi();
+    const silentRes = (await handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: false, clientId: 'client-mobile' },
+      { tabsOAuthApi: silentTabs.api },
+    )) as BackgroundGoogleAuthResponse;
+    expect(silentTabs.create).not.toHaveBeenCalled();
+    expect(silentRes).toEqual({
+      ok: false,
+      error: GOOGLE_SESSION_EXPIRED_MESSAGE,
+    });
+
+    // 5. Timeout cleans up listeners and closes tab
+    const timeoutTabs = createMockTabsApi();
+    const timeoutRes = (await handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: timeoutTabs.api, oauthTabTimeoutMs: 20 },
+    )) as BackgroundGoogleAuthResponse;
+    expect(timeoutRes.ok).toBe(false);
+    if (!timeoutRes.ok) {
+      expect(timeoutRes.error).toMatch(/timed out/i);
+    }
+    expect(timeoutTabs.remove).toHaveBeenCalledWith(77);
+    expect(timeoutTabs.updatedListeners.size).toBe(0);
+    expect(timeoutTabs.removedListeners.size).toBe(0);
+  });
+
+  it('closes the extension sender tab right after opening the Google OAuth tab (and skips non-extension senders)', async () => {
+    expect(
+      extractExtensionSenderTabId({
+        tab: { id: 12, url: 'moz-extension://abc-123/popup.html' },
+        url: 'moz-extension://abc-123/popup.html',
+      }),
+    ).toBe(12);
+    expect(
+      extractExtensionSenderTabId({
+        tab: { id: 15, url: 'chrome-extension://xyz/popup.html' },
+      }),
+    ).toBe(15);
+    expect(
+      extractExtensionSenderTabId({
+        tab: { id: 99, url: 'https://www.duolingo.com/learn' },
+        url: 'https://www.duolingo.com/learn',
+      }),
+    ).toBeUndefined();
+    expect(extractExtensionSenderTabId({ tab: {} })).toBeUndefined();
+    expect(extractExtensionSenderTabId(undefined)).toBeUndefined();
+
+    // Closes sender tab (12) immediately after opening auth tab (77), then closes 77 on redirect
+    const updatedListeners = new Set<
+      (tabId: number, changeInfo: TabsOAuthChangeInfo, tab: TabsOAuthTab) => void
+    >();
+    const removedListeners = new Set<(tabId: number) => void>();
+    let authUrlStr = '';
+    const remove = vi.fn(async () => undefined);
+    const tabsApi: TabsOAuthApiLike = {
+      create: vi.fn(async (props: { url: string; active?: boolean }) => {
+        authUrlStr = props.url;
+        return { id: 77, url: props.url };
+      }),
+      remove,
+      addOnUpdatedListener: (fn) => updatedListeners.add(fn),
+      removeOnUpdatedListener: (fn) => updatedListeners.delete(fn),
+      addOnRemovedListener: (fn) => removedListeners.add(fn),
+      removeOnRemovedListener: (fn) => removedListeners.delete(fn),
+    };
+
+    const onOAuthTabOpened = vi.fn();
+    const flowPromise = handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: tabsApi, senderTabId: 12, onOAuthTabOpened, now: () => 3_000_000 },
+    ) as Promise<BackgroundGoogleAuthResponse>;
+
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(12));
+    expect(onOAuthTabOpened).toHaveBeenCalledTimes(1);
+    expect(remove).not.toHaveBeenCalledWith(77);
+
+    const state = new URL(authUrlStr).searchParams.get('state') ?? '';
+    const redirectUrl = `${FIREFOX_OAUTH_REDIRECT_URI}#access_token=tok-after-close&expires_in=3600&state=${state}`;
+    for (const fn of [...updatedListeners]) {
+      fn(77, { url: redirectUrl, status: 'loading' }, { id: 77, url: redirectUrl });
+    }
+    const res = await flowPromise;
+    expect(res).toEqual({
+      ok: true,
+      accessToken: 'tok-after-close',
+      expiresAt: 3_000_000 + 3600 * 1000,
+    });
+    expect(remove).toHaveBeenCalledWith(77);
+
+    // If tabs.create fails, sender tab (12) must stay open so the user sees the error
+    const failRemove = vi.fn(async () => undefined);
+    const failTabsApi: TabsOAuthApiLike = {
+      create: vi.fn(async () => {
+        throw new Error('Could not create tab');
+      }),
+      remove: failRemove,
+      addOnUpdatedListener: () => undefined,
+      removeOnUpdatedListener: () => undefined,
+      addOnRemovedListener: () => undefined,
+      removeOnRemovedListener: () => undefined,
+    };
+    const failRes = (await handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: failTabsApi, senderTabId: 12 },
+    )) as BackgroundGoogleAuthResponse;
+    expect(failRes.ok).toBe(false);
+    expect(failRemove).not.toHaveBeenCalled();
   });
 });

@@ -32,6 +32,8 @@ export interface OperationStatus {
   readonly error?: string;
 }
 
+export const GOOGLE_OAUTH_TAB_OPENED_MESSAGE_TYPE = 'DUOVOCAB_OAUTH_TAB_OPENED';
+
 export const GOOGLE_SESSION_EXPIRED_MESSAGE =
   "Your Google Sheets session has expired or you've been logged out. Please log in again.";
 
