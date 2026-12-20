@@ -637,7 +637,7 @@ describe('SettingsView', () => {
     expect(container.textContent).not.toMatch(/Connections Display/i);
     expect(container.textContent).not.toContain('Simplify Korean romanization');
 
-    // Four separate accordion sections
+    // Six separate accordion sections
     const accordionSections = Array.from(
       container.querySelectorAll('section.panel-section.accordion[data-accordion-id]'),
     ) as HTMLElement[];
@@ -646,6 +646,8 @@ describe('SettingsView', () => {
       'settings.anki',
       'settings.export',
       'settings.accounts',
+      'settings.feedback',
+      'settings.attribution',
     ]);
 
     const romSection = container.querySelector('section[data-accordion-id="settings.romanization"]')!;
@@ -981,6 +983,98 @@ describe('SettingsView', () => {
     await flushMicrotasks();
 
     expect(saveSpy.mock.calls.length).toBe(callsBeforeUnmount);
+    container.remove();
+  });
+
+  it('renders Feedback & Support and Attribution sections with safe external links, inline icons, and independent accordion persistence', async () => {
+    const { ctx, storageRepo } = createTestContext();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+
+    const view = createSettingsView(ctx);
+    view.mount(container);
+    await flushMicrotasks();
+
+    const feedbackSection = container.querySelector(
+      'section[data-accordion-id="settings.feedback"]',
+    ) as HTMLElement;
+    const attributionSection = container.querySelector(
+      'section[data-accordion-id="settings.attribution"]',
+    ) as HTMLElement;
+    expect(feedbackSection).not.toBeNull();
+    expect(attributionSection).not.toBeNull();
+
+    expect(feedbackSection.querySelector('.accordion-title')?.textContent).toBe('Feedback & Support');
+    const feedbackBtn = feedbackSection.querySelector('#btn-send-feedback') as HTMLAnchorElement;
+    expect(feedbackBtn).not.toBeNull();
+    expect(feedbackBtn.tagName).toBe('A');
+    expect(feedbackBtn.textContent).toBe('Send Feedback');
+    expect(feedbackBtn.getAttribute('href')).toBe('https://github.com/ricky-kiva/duovocab/issues/new');
+    expect(feedbackBtn.getAttribute('target')).toBe('_blank');
+    expect(feedbackBtn.getAttribute('rel')).toBe('noopener noreferrer');
+
+    expect(attributionSection.querySelector('.accordion-title')?.textContent).toBe('Attribution');
+
+    const expectedSocials = [
+      { label: 'GitHub', href: 'https://github.com/ricky-kiva/' },
+      { label: 'LinkedIn', href: 'https://www.linkedin.com/in/ricky-fadel/' },
+      { label: 'Instagram', href: 'https://www.instagram.com/r.ckyslash/' },
+    ];
+    for (const social of expectedSocials) {
+      const link = attributionSection.querySelector(
+        `a.attribution-icon-link[aria-label="${social.label}"]`,
+      ) as HTMLAnchorElement;
+      expect(link).not.toBeNull();
+      expect(link.getAttribute('href')).toBe(social.href);
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(link.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    }
+
+    const coffeeLink = attributionSection.querySelector('a.attribution-coffee-link') as HTMLAnchorElement;
+    expect(coffeeLink).not.toBeNull();
+    expect(coffeeLink.getAttribute('href')).toBe('https://ko-fi.com/rickyslash');
+    expect(coffeeLink.getAttribute('target')).toBe('_blank');
+    expect(coffeeLink.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(coffeeLink.getAttribute('aria-label')?.toLowerCase()).toContain('coffee');
+    expect(coffeeLink.textContent).toContain('Buy me a');
+    expect(coffeeLink.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+
+    const creditLine = attributionSection.querySelector('.attribution-credit') as HTMLElement;
+    expect(creditLine).not.toBeNull();
+    expect(creditLine.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(creditLine.textContent?.replace(/\s+/g, ' ').trim()).toBe('Made with by Rickyslash');
+    const authorLink = creditLine.querySelector('a') as HTMLAnchorElement;
+    expect(authorLink).not.toBeNull();
+    expect(authorLink.textContent).toBe('Rickyslash');
+    expect(authorLink.getAttribute('href')).toBe('https://rickyslash.my.id/');
+    expect(authorLink.getAttribute('target')).toBe('_blank');
+    expect(authorLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+    // Persist feedback collapse independently from attribution
+    const feedbackTrigger = feedbackSection.querySelector('button.accordion-trigger') as HTMLButtonElement;
+    feedbackTrigger.click();
+    await flushMicrotasks();
+
+    const stored = await storageRepo.getAccordionStates();
+    expect(stored['settings.feedback']).toBe(false);
+    expect(stored['settings.attribution']).toBeUndefined();
+
+    view.unmount();
+    const remounted = createSettingsView(ctx);
+    remounted.mount(container);
+    await flushMicrotasks();
+
+    const nextFeedbackTrigger = container.querySelector(
+      'section[data-accordion-id="settings.feedback"] button.accordion-trigger',
+    ) as HTMLButtonElement;
+    const nextAttributionTrigger = container.querySelector(
+      'section[data-accordion-id="settings.attribution"] button.accordion-trigger',
+    ) as HTMLButtonElement;
+    expect(nextFeedbackTrigger.getAttribute('aria-expanded')).toBe('false');
+    expect(nextAttributionTrigger.getAttribute('aria-expanded')).toBe('true');
+
+    remounted.unmount();
     container.remove();
   });
 });
