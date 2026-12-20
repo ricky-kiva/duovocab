@@ -8,6 +8,7 @@
     "build": "vite build && vite build --config vite.content.config.ts && vite build --config vite.background.config.ts",
     "dev": "vite build --watch",
     "test": "vitest run",
+    "test:bdd": "vitest run tests/bdd",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -24,6 +25,7 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
+    "@amiceli/vitest-cucumber": "^7.0.0",
     "@types/chrome": "^0.1.0",
     "@types/node": "^22.15.0",
     "@types/sql.js": "^1.16.1",
