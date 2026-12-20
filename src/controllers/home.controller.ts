@@ -7,9 +7,13 @@ import {
   type ConnectionState,
   type PlatformInfo,
 } from '../models/settings';
-import type {
-  BackgroundGoogleAuthResponse,
-  CourseSyncCache,
+import {
+  GOOGLE_SESSION_EXPIRED_MESSAGE,
+  toFriendlyGoogleAuthError,
+  type BackgroundGoogleAuthResponse,
+  type BackgroundJobResponse,
+  type BackgroundJobsStatusResponse,
+  type CourseSyncCache,
 } from '../models/sync';
 import {
   buildLanguageDeckTitle,
@@ -316,6 +320,31 @@ export class HomeController {
       }
 
       this.setLoading(false);
+
+      // Hydrate any in-flight or recently completed background sync/connect jobs
+      // so closing and reopening the popup never hides ongoing work or outcomes.
+      if (this.ctx.runBackgroundJobs) {
+        try {
+          const jobsRes = await this.ctx.sendBackgroundMessage<BackgroundJobsStatusResponse>({
+            type: 'DUOVOCAB_GET_ACTIVE_JOBS',
+          });
+          if (jobsRes?.ok) {
+            const syncJob = jobsRes.jobs.sync;
+            if (syncJob?.status === 'running') {
+              this.setLoading(true, 'Syncing vocabulary...');
+            } else if (syncJob?.status === 'succeeded' && syncJob.message) {
+              this.setState({
+                syncStatusMessage: syncJob.message,
+                warnings: syncJob.warnings ?? [],
+              });
+            } else if (syncJob?.status === 'failed' && syncJob.error) {
+              this.setState({ error: toFriendlyGoogleAuthError(syncJob.error) });
+            }
+          }
+        } catch {
+          // Non-fatal; popup still works cleanly
+        }
+      }
     } catch (err) {
       const message = formatErrorMessage(err, 'Failed to initialize Home view.');
       this.setState({ initialized: true });
@@ -352,6 +381,35 @@ export class HomeController {
 
     this.setLoading(true, 'Connecting Google Sheets...');
     try {
+      const courseKey = resolveCourseKey(this.state.activeCourse, settings) ?? 'default';
+
+      if (this.ctx.runBackgroundJobs) {
+        const jobRes = await this.ctx.sendBackgroundMessage<BackgroundJobResponse>({
+          type: 'DUOVOCAB_CONNECT_GOOGLE',
+          clientId,
+          courseKey,
+        });
+        const updatedConnections = await this.ctx.storageRepo.getConnectionState();
+        if (!jobRes.ok) {
+          this.setState({ settings, connections: updatedConnections });
+          await this.ctx.onConnectionsChanged(updatedConnections);
+          this.setLoading(
+            false,
+            undefined,
+            toFriendlyGoogleAuthError(jobRes.error, 'Google authentication failed.'),
+          );
+          return false;
+        }
+        this.setState({
+          settings,
+          connections: updatedConnections,
+          error: undefined,
+        });
+        await this.ctx.onConnectionsChanged(updatedConnections);
+        this.setLoading(false, undefined, '');
+        return true;
+      }
+
       const authRes = await this.ctx.sendBackgroundMessage<BackgroundGoogleAuthResponse>({
         type: 'DUOVOCAB_GOOGLE_AUTH',
         interactive: true,
@@ -359,11 +417,14 @@ export class HomeController {
       });
 
       if (!authRes.ok) {
-        this.setLoading(false, undefined, authRes.error || 'Google authentication failed.');
+        this.setLoading(
+          false,
+          undefined,
+          toFriendlyGoogleAuthError(authRes.error, 'Google authentication failed.'),
+        );
         return false;
       }
 
-      const courseKey = resolveCourseKey(this.state.activeCourse, settings) ?? 'default';
       const meta = await this.ctx.sheetsRepo.ensureDuovocabSpreadsheet(
         authRes.accessToken,
         courseKey,
@@ -391,7 +452,9 @@ export class HomeController {
       this.setLoading(false, undefined, '');
       return true;
     } catch (err) {
-      const msg = formatErrorMessage(err, 'Failed to connect Google Sheets.');
+      const msg = toFriendlyGoogleAuthError(
+        formatErrorMessage(err, 'Failed to connect Google Sheets.'),
+      );
       this.setLoading(false, undefined, msg);
       return false;
     }
@@ -401,6 +464,36 @@ export class HomeController {
     this.setLoading(true, 'Checking AnkiConnect...');
     try {
       const connections = await this.ctx.storageRepo.getConnectionState();
+
+      if (this.ctx.runBackgroundJobs) {
+        const jobRes = await this.ctx.sendBackgroundMessage<BackgroundJobResponse>({
+          type: 'DUOVOCAB_CONNECT_ANKI',
+        });
+        const updatedConnections = await this.ctx.storageRepo.getConnectionState();
+        if (jobRes.ok && jobRes.job.ankiVersion !== undefined) {
+          this.setState({
+            connections: updatedConnections,
+            ankiStatusMessage: `Connected to AnkiConnect (v${jobRes.job.ankiVersion}).`,
+            showAnkiGuide: false,
+            error: undefined,
+          });
+          await this.ctx.onConnectionsChanged(updatedConnections);
+          this.setLoading(false, undefined, '');
+          return true;
+        }
+        await this.ctx.onConnectionsChanged(updatedConnections);
+        const guideError = this.buildAnkiGuideError(updatedConnections.ankiConnectUrl);
+        this.setState({
+          connections: updatedConnections,
+          showAnkiGuide: true,
+          ankiStatusMessage: guideError,
+          error: guideError,
+          loading: false,
+        });
+        this.ctx.onLoadingChange({ loading: false, error: '' });
+        return false;
+      }
+
       const version = await this.ctx.ankiRepo.checkConnection(connections.ankiConnectUrl);
 
       if (version !== null) {
@@ -499,10 +592,7 @@ export class HomeController {
     const cleared = await this.ctx.storageRepo.clearGoogleTokenOnly();
     this.setState({ connections: cleared });
     await this.ctx.onConnectionsChanged(cleared);
-    throw new GoogleAuthError(
-      401,
-      'Google Sheets session expired. Please reconnect Google Sheets.',
-    );
+    throw new GoogleAuthError(401, GOOGLE_SESSION_EXPIRED_MESSAGE);
   }
 
   private async fetchActiveCourseLexemes(
@@ -570,6 +660,7 @@ export class HomeController {
       }
 
       const courseKey = resolveCourseKey(this.state.activeCourse, settings);
+      const fromLanguage = resolveFromLanguage(this.state.activeCourse, settings);
       const learningLanguage = resolveLearningLanguage(this.state.activeCourse, settings) ?? '';
       if (!courseKey) {
         this.setLoading(
@@ -578,6 +669,37 @@ export class HomeController {
           'Select a Duolingo course before syncing.',
         );
         return false;
+      }
+
+      if (this.ctx.runBackgroundJobs) {
+        const jobRes = await this.ctx.sendBackgroundMessage<BackgroundJobResponse>({
+          type: 'DUOVOCAB_RUN_SYNC',
+          courseKey,
+          ...(fromLanguage !== undefined ? { fromLanguage } : {}),
+          learningLanguage,
+        });
+        const latestConnections = await this.ctx.storageRepo.getConnectionState();
+        if (
+          latestConnections.googleSpreadsheetId !== connections.googleSpreadsheetId ||
+          latestConnections.googleSheetsConnected !== connections.googleSheetsConnected
+        ) {
+          await this.ctx.onConnectionsChanged(latestConnections);
+        }
+        if (!jobRes.ok) {
+          const msg = toFriendlyGoogleAuthError(jobRes.error, 'Vocabulary sync failed.');
+          this.setState({ settings, connections: latestConnections });
+          this.setLoading(false, undefined, msg);
+          return false;
+        }
+        this.setState({
+          settings,
+          connections: latestConnections,
+          syncStatusMessage: jobRes.job.message ?? 'Sync completed.',
+          warnings: jobRes.job.warnings ?? [],
+          error: undefined,
+        });
+        this.setLoading(false, undefined, '');
+        return true;
       }
 
       connections = await this.ensureFreshGoogleConnection(connections);
@@ -631,7 +753,7 @@ export class HomeController {
         this.setLoading(
           false,
           undefined,
-          err.message || 'Google Sheets authorization expired. Please reconnect Google Sheets.',
+          toFriendlyGoogleAuthError(err, GOOGLE_SESSION_EXPIRED_MESSAGE),
         );
         return false;
       }

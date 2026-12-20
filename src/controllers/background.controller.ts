@@ -1,5 +1,17 @@
-import { DEFAULT_GOOGLE_CLIENT_ID } from '../models/settings';
-import type { BackgroundGoogleAuthResponse, BackgroundRequest } from '../models/sync';
+import { DEFAULT_GOOGLE_CLIENT_ID, type ConnectionState } from '../models/settings';
+import {
+  GOOGLE_SESSION_EXPIRED_MESSAGE,
+  toFriendlyGoogleAuthError,
+  type BackgroundGoogleAuthResponse,
+  type BackgroundJobKind,
+  type BackgroundJobResponse,
+  type BackgroundJobState,
+  type BackgroundJobStateMap,
+  type BackgroundJobsStatusResponse,
+  type BackgroundRequest,
+} from '../models/sync';
+import { formatCoursePairLabel, type DuolingoLexeme } from '../models/vocab';
+import { DefaultAnkiRepository, type AnkiRepository } from '../repositories/anki.repo';
 import {
   DefaultDuolingoRepository,
   DuolingoAuthError,
@@ -7,11 +19,26 @@ import {
   type DuolingoLexemesResponse,
   type DuolingoRepository,
 } from '../repositories/duolingo.repo';
+import {
+  DefaultSheetsRepository,
+  GoogleAuthError,
+  type SheetsRepository,
+} from '../repositories/sheets.repo';
+import { StorageRepository } from '../repositories/storage.repo';
+import { shouldIncludeRomanizationColumn } from '../services/romanize.service';
+import {
+  parseSpreadsheetRows,
+  sanitizeEntries,
+  toSheetRows,
+} from '../services/spreadsheet.service';
+import { SyncService } from '../services/sync.service';
 
 export type BackgroundResponse =
   | BackgroundGoogleAuthResponse
   | DuolingoAuthResponse
-  | DuolingoLexemesResponse;
+  | DuolingoLexemesResponse
+  | BackgroundJobResponse
+  | BackgroundJobsStatusResponse;
 
 export interface IdentityApiLike {
   getRedirectURL(path?: string): string;
@@ -21,6 +48,10 @@ export interface IdentityApiLike {
 export interface BackgroundHandlerDeps {
   readonly identityApi?: IdentityApiLike;
   readonly duolingoRepo?: DuolingoRepository;
+  readonly storageRepo?: StorageRepository;
+  readonly sheetsRepo?: SheetsRepository;
+  readonly ankiRepo?: AnkiRepository;
+  readonly syncService?: SyncService;
   readonly now?: () => number;
   readonly defaultClientId?: string;
 }
@@ -148,12 +179,19 @@ function getDefaultIdentityApi(): IdentityApiLike | null {
   return null;
 }
 
+const TOKEN_EXPIRY_BUFFER_MS = 60_000;
+const activeBackgroundJobs = new Map<BackgroundJobKind, Promise<BackgroundJobResponse>>();
+
 export function isBackgroundRequest(message: unknown): message is BackgroundRequest {
   if (!isRecord(message) || typeof message.type !== 'string') {
     return false;
   }
 
-  if (message.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH') {
+  if (
+    message.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH' ||
+    message.type === 'DUOVOCAB_CONNECT_ANKI' ||
+    message.type === 'DUOVOCAB_GET_ACTIVE_JOBS'
+  ) {
     return true;
   }
 
@@ -169,6 +207,21 @@ export function isBackgroundRequest(message: unknown): message is BackgroundRequ
     message.type === 'DUOVOCAB_GOOGLE_AUTH' &&
     typeof message.interactive === 'boolean' &&
     typeof message.clientId === 'string'
+  ) {
+    return true;
+  }
+
+  if (
+    (message.type === 'DUOVOCAB_RUN_SYNC' || message.type === 'DUOVOCAB_RUN_SANITIZE') &&
+    typeof message.courseKey === 'string'
+  ) {
+    return true;
+  }
+
+  if (
+    message.type === 'DUOVOCAB_CONNECT_GOOGLE' &&
+    typeof message.clientId === 'string' &&
+    typeof message.courseKey === 'string'
   ) {
     return true;
   }
@@ -294,14 +347,23 @@ async function handleGoogleAuthRequest(
     if (!responseUrl) {
       return {
         ok: false,
-        error: 'Google OAuth flow was cancelled or returned no response.',
+        error: request.interactive
+          ? 'Google OAuth flow was cancelled or returned no response.'
+          : GOOGLE_SESSION_EXPIRED_MESSAGE,
       };
     }
-    return parseGoogleOAuthHashResponse(responseUrl, (deps.now ?? Date.now)());
+    const parsed = parseGoogleOAuthHashResponse(responseUrl, (deps.now ?? Date.now)());
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        error: toFriendlyGoogleAuthError(parsed.error),
+      };
+    }
+    return parsed;
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: toFriendlyGoogleAuthError(err),
     };
   }
 }
@@ -386,6 +448,166 @@ export async function ensureDuolingoOriginHeaderRule(): Promise<void> {
   }
 }
 
+async function ensureFreshGoogleConnectionInBackground(
+  connections: ConnectionState,
+  storageRepo: StorageRepository,
+  deps: BackgroundHandlerDeps,
+): Promise<ConnectionState> {
+  if (!connections.googleSheetsConnected) {
+    return connections;
+  }
+  const now = (deps.now ?? Date.now)();
+  const expiresAt = connections.googleTokenExpiresAt;
+  const isExpired =
+    !connections.googleAccessToken ||
+    (typeof expiresAt === 'number' && expiresAt - TOKEN_EXPIRY_BUFFER_MS <= now);
+  if (!isExpired) {
+    return connections;
+  }
+
+  const refreshRes = await handleGoogleAuthRequest(
+    {
+      type: 'DUOVOCAB_GOOGLE_AUTH',
+      interactive: false,
+      clientId: deps.defaultClientId ?? DEFAULT_GOOGLE_CLIENT_ID,
+    },
+    deps,
+  );
+  if (refreshRes.ok) {
+    return storageRepo.saveConnectionState({
+      googleSheetsConnected: true,
+      googleAccessToken: refreshRes.accessToken,
+      googleTokenExpiresAt: refreshRes.expiresAt,
+    });
+  }
+
+  await storageRepo.clearGoogleTokenOnly();
+  throw new GoogleAuthError(401, toFriendlyGoogleAuthError(refreshRes.error, GOOGLE_SESSION_EXPIRED_MESSAGE));
+}
+
+async function fetchDuolingoLexemesInBackground(
+  fromLanguage: string | undefined,
+  learningLanguage: string | undefined,
+  duolingoRepo: DuolingoRepository,
+): Promise<{
+  readonly lexemes: readonly DuolingoLexeme[];
+  readonly duolingoCheckSkipped: boolean;
+  readonly skipReason?: string;
+  readonly warning?: string;
+}> {
+  if (!fromLanguage || !learningLanguage) {
+    return { lexemes: [], duolingoCheckSkipped: true };
+  }
+  try {
+    await ensureDuolingoOriginHeaderRule();
+    const res = await duolingoRepo.fetchLearnedLexemes(fromLanguage, learningLanguage);
+    if (res.ok) {
+      return {
+        lexemes: res.lexemes,
+        duolingoCheckSkipped: false,
+        ...(res.warning !== undefined ? { warning: res.warning } : {}),
+      };
+    }
+    if (!res.authenticated) {
+      return {
+        lexemes: [],
+        duolingoCheckSkipped: true,
+        ...(res.error ? { skipReason: res.error } : {}),
+      };
+    }
+    throw new Error(res.error || 'Failed to fetch Duolingo learned vocabulary.');
+  } catch (err) {
+    if (err instanceof DuolingoAuthError) {
+      return {
+        lexemes: [],
+        duolingoCheckSkipped: true,
+        skipReason: err.message,
+      };
+    }
+    throw err;
+  }
+}
+
+async function runTrackedBackgroundJob(
+  kind: BackgroundJobKind,
+  courseKey: string | undefined,
+  storageRepo: StorageRepository,
+  nowFn: () => number,
+  executor: () => Promise<Omit<BackgroundJobState, 'kind' | 'startedAt' | 'finishedAt'>>,
+): Promise<BackgroundJobResponse> {
+  const existing = activeBackgroundJobs.get(kind);
+  if (existing) {
+    return existing;
+  }
+
+  const startedAt = nowFn();
+  const runningState: BackgroundJobState = {
+    kind,
+    status: 'running',
+    startedAt,
+    ...(courseKey !== undefined ? { courseKey } : {}),
+  };
+
+  const jobPromise = (async (): Promise<BackgroundJobResponse> => {
+    try {
+      await storageRepo.saveBackgroundJob(runningState);
+    } catch {
+      // Non-fatal; proceed with job execution even if status write fails
+    }
+
+    try {
+      const outcome = await executor();
+      const finishedState: BackgroundJobState = {
+        kind,
+        startedAt,
+        finishedAt: nowFn(),
+        ...(courseKey !== undefined ? { courseKey } : {}),
+        ...outcome,
+      };
+      try {
+        await storageRepo.saveBackgroundJob(finishedState);
+      } catch {
+        // Non-fatal
+      }
+      return {
+        ok: finishedState.status === 'succeeded',
+        job: finishedState,
+        ...(finishedState.error !== undefined ? { error: finishedState.error } : {}),
+      };
+    } catch (err) {
+      const errorText =
+        err instanceof GoogleAuthError
+          ? toFriendlyGoogleAuthError(err, GOOGLE_SESSION_EXPIRED_MESSAGE)
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      const failedState: BackgroundJobState = {
+        kind,
+        status: 'failed',
+        startedAt,
+        finishedAt: nowFn(),
+        ...(courseKey !== undefined ? { courseKey } : {}),
+        error: errorText,
+      };
+      try {
+        await storageRepo.saveBackgroundJob(failedState);
+      } catch {
+        // Non-fatal
+      }
+      return {
+        ok: false,
+        job: failedState,
+        error: errorText,
+      };
+    } finally {
+      activeBackgroundJobs.delete(kind);
+    }
+  })();
+
+  activeBackgroundJobs.set(kind, jobPromise);
+  return jobPromise;
+}
+
 export async function handleBackgroundRequest(
   request: BackgroundRequest,
   deps: BackgroundHandlerDeps = {},
@@ -394,6 +616,7 @@ export async function handleBackgroundRequest(
     return handleGoogleAuthRequest(request, deps);
   }
 
+  const nowFn = deps.now ?? Date.now;
   const duolingoRepo = deps.duolingoRepo ?? new DefaultDuolingoRepository();
 
   if (request.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH') {
@@ -408,19 +631,284 @@ export async function handleBackgroundRequest(
     }
   }
 
-  try {
-    await ensureDuolingoOriginHeaderRule();
-    return await duolingoRepo.fetchLearnedLexemes(
-      request.fromLanguage,
-      request.learningLanguage,
-    );
-  } catch (err) {
-    return {
-      ok: false,
-      authenticated: !(err instanceof DuolingoAuthError),
-      error: err instanceof Error ? err.message : String(err),
-    };
+  if (request.type === 'DUOVOCAB_FETCH_DUOLINGO') {
+    try {
+      await ensureDuolingoOriginHeaderRule();
+      return await duolingoRepo.fetchLearnedLexemes(
+        request.fromLanguage,
+        request.learningLanguage,
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        authenticated: !(err instanceof DuolingoAuthError),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
+
+  const storageRepo = deps.storageRepo ?? new StorageRepository();
+  const sheetsRepo = deps.sheetsRepo ?? new DefaultSheetsRepository();
+  const ankiRepo = deps.ankiRepo ?? new DefaultAnkiRepository();
+
+  if (request.type === 'DUOVOCAB_GET_ACTIVE_JOBS') {
+    let jobs: BackgroundJobStateMap = {};
+    try {
+      jobs = await storageRepo.getBackgroundJobs();
+    } catch {
+      jobs = {};
+    }
+    const merged: Partial<Record<BackgroundJobKind, BackgroundJobState>> = { ...jobs };
+    for (const [kind] of activeBackgroundJobs.entries()) {
+      const existing = merged[kind];
+      if (!existing || existing.status !== 'running') {
+        merged[kind] = {
+          kind,
+          status: 'running',
+          startedAt: existing?.startedAt ?? nowFn(),
+          ...(existing?.courseKey !== undefined ? { courseKey: existing.courseKey } : {}),
+        };
+      }
+    }
+    return { ok: true, jobs: merged };
+  }
+
+  if (request.type === 'DUOVOCAB_CONNECT_GOOGLE') {
+    return runTrackedBackgroundJob('connect_google', request.courseKey, storageRepo, nowFn, async () => {
+      const authRes = await handleGoogleAuthRequest(
+        {
+          type: 'DUOVOCAB_GOOGLE_AUTH',
+          interactive: true,
+          clientId: request.clientId,
+        },
+        deps,
+      );
+      if (!authRes.ok) {
+        return {
+          status: 'failed',
+          error: toFriendlyGoogleAuthError(authRes.error),
+        };
+      }
+      const meta = await sheetsRepo.ensureDuovocabSpreadsheet(
+        authRes.accessToken,
+        request.courseKey,
+      );
+      const currentConnections = await storageRepo.getConnectionState();
+      await storageRepo.saveConnectionState({
+        googleSheetsConnected: true,
+        googleAccessToken: authRes.accessToken,
+        googleTokenExpiresAt: authRes.expiresAt,
+        googleSpreadsheetId: meta.spreadsheetId,
+        googleSpreadsheetUrl: meta.spreadsheetUrl,
+        googleSheetTabs: {
+          ...(currentConnections.googleSheetTabs ?? {}),
+          [request.courseKey]: meta.sheetId,
+        },
+      });
+      return {
+        status: 'succeeded',
+        message: 'Google Sheets connected.',
+      };
+    });
+  }
+
+  if (request.type === 'DUOVOCAB_CONNECT_ANKI') {
+    return runTrackedBackgroundJob('connect_anki', undefined, storageRepo, nowFn, async () => {
+      const connections = await storageRepo.getConnectionState();
+      const version = await ankiRepo.checkConnection(connections.ankiConnectUrl);
+      if (version !== null) {
+        await storageRepo.saveConnectionState({ ankiConnectConnected: true });
+        return {
+          status: 'succeeded',
+          ankiVersion: version,
+          message: `Connected to AnkiConnect (v${version}).`,
+        };
+      }
+      if (connections.ankiConnectConnected) {
+        await storageRepo.saveConnectionState({ ankiConnectConnected: false });
+      }
+      return {
+        status: 'failed',
+        error: `Could not reach AnkiConnect at ${connections.ankiConnectUrl}.`,
+      };
+    });
+  }
+
+  if (request.type === 'DUOVOCAB_RUN_SYNC') {
+    return runTrackedBackgroundJob('sync', request.courseKey, storageRepo, nowFn, async () => {
+      const settings = await storageRepo.getSettings();
+      let connections = await storageRepo.getConnectionState();
+      if (!connections.googleSheetsConnected && !connections.ankiConnectConnected) {
+        return {
+          status: 'failed',
+          error: 'Connect Google Sheets or AnkiConnect before syncing.',
+        };
+      }
+      connections = await ensureFreshGoogleConnectionInBackground(connections, storageRepo, deps);
+      const fromLanguage = request.fromLanguage ?? settings.selectedFromLanguage;
+      const learningLanguage = request.learningLanguage ?? settings.selectedLearningLanguage ?? '';
+      const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
+        await fetchDuolingoLexemesInBackground(fromLanguage, learningLanguage, duolingoRepo);
+
+      const syncService =
+        deps.syncService ?? new SyncService({ storageRepo, sheetsRepo, ankiRepo });
+      const result = await syncService.sync({
+        courseKey: request.courseKey,
+        learningLanguage,
+        duolingoLexemes: lexemes,
+        settings,
+        connections,
+        duolingoCheckSkipped,
+        ...(skipReason ? { duolingoSkipReason: skipReason } : {}),
+      });
+
+      const parts: string[] = [];
+      if (result.sheetSynced) {
+        parts.push('Google Sheets updated');
+      }
+      if (result.ankiSynced) {
+        parts.push(
+          `Anki: ${result.addedCount} added, ${result.updatedCount} updated, ${result.unchangedCount} unchanged`,
+        );
+      }
+      const message = parts.length > 0 ? `${parts.join(' · ')}.` : 'Sync completed.';
+      const warnings = fetchWarning ? [fetchWarning, ...result.warnings] : result.warnings;
+      return {
+        status: 'succeeded',
+        message,
+        warnings,
+        syncResult: result,
+      };
+    });
+  }
+
+  // DUOVOCAB_RUN_SANITIZE
+  return runTrackedBackgroundJob('sanitize', request.courseKey, storageRepo, nowFn, async () => {
+    const settings = await storageRepo.getSettings();
+    let connections = await storageRepo.getConnectionState();
+    if (!connections.googleSheetsConnected) {
+      return {
+        status: 'failed',
+        error: 'Google Sheets is not connected.',
+      };
+    }
+    connections = await ensureFreshGoogleConnectionInBackground(connections, storageRepo, deps);
+    const accessToken = connections.googleAccessToken ?? '';
+    const meta = connections.googleSpreadsheetId
+      ? await sheetsRepo.ensureCourseSheetTab(
+          accessToken,
+          connections.googleSpreadsheetId,
+          connections.googleSpreadsheetUrl ?? '',
+          request.courseKey,
+        )
+      : await sheetsRepo.ensureDuovocabSpreadsheet(accessToken, request.courseKey);
+
+    if (
+      connections.googleSpreadsheetId !== meta.spreadsheetId ||
+      connections.googleSheetTabs?.[request.courseKey] !== meta.sheetId
+    ) {
+      await storageRepo.saveConnectionState({
+        googleSpreadsheetId: meta.spreadsheetId,
+        googleSpreadsheetUrl: meta.spreadsheetUrl,
+        googleSheetTabs: {
+          ...(connections.googleSheetTabs ?? {}),
+          [request.courseKey]: meta.sheetId,
+        },
+      });
+    }
+
+    const fromLanguage = request.fromLanguage ?? settings.selectedFromLanguage;
+    const learningLanguage = request.learningLanguage ?? settings.selectedLearningLanguage;
+    const cache = await storageRepo.getCourseSyncCache(request.courseKey);
+    const { rows } = await sheetsRepo.readAllRows(accessToken, meta.spreadsheetId, meta.sheetTitle);
+    const baseEntries = parseSpreadsheetRows(rows, {
+      learningLanguage,
+      customRomanizedKeys: new Set(cache.customRomanizedKeys ?? []),
+    });
+
+    const { lexemes, duolingoCheckSkipped } = await fetchDuolingoLexemesInBackground(
+      fromLanguage,
+      learningLanguage,
+      duolingoRepo,
+    );
+    const sanitizeResult = sanitizeEntries(
+      baseEntries,
+      duolingoCheckSkipped ? null : lexemes,
+      settings,
+      learningLanguage,
+    );
+    const includeRomanizationColumn = shouldIncludeRomanizationColumn(
+      learningLanguage,
+      settings.disableRomanization,
+    );
+    await sheetsRepo.writeSanitizedSheet(
+      accessToken,
+      meta,
+      toSheetRows(sanitizeResult.entries),
+      { includeRomanizationColumn },
+    );
+
+    const warnings: string[] = [];
+    if (sanitizeResult.warning !== undefined) {
+      warnings.push(sanitizeResult.warning);
+    }
+    let removedSheetTitles: readonly string[] = [];
+    if (typeof sheetsRepo.cleanupDuovocabSheets === 'function') {
+      try {
+        const courseLabel =
+          fromLanguage && learningLanguage
+            ? formatCoursePairLabel(fromLanguage, learningLanguage)
+            : meta.sheetTitle;
+        const keepSet = new Set<string>([meta.sheetTitle, courseLabel]);
+        for (const trackedKey of Object.keys(connections.googleSheetTabs ?? {})) {
+          const trimmedKey = trackedKey.trim();
+          if (!trimmedKey) {
+            continue;
+          }
+          keepSet.add(trimmedKey);
+          const pairMatch = /^([a-z]{2,3})\s*(?:->|→)\s*([a-z]{2,3})$/i.exec(trimmedKey);
+          if (pairMatch && pairMatch[1] && pairMatch[2]) {
+            keepSet.add(formatCoursePairLabel(pairMatch[1], pairMatch[2]));
+          }
+        }
+        removedSheetTitles = await sheetsRepo.cleanupDuovocabSheets(
+          accessToken,
+          meta.spreadsheetId,
+          { keepSheetTitles: Array.from(keepSet) },
+        );
+      } catch (cleanupErr) {
+        const msg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+        warnings.push(`Could not remove unused sheets: ${msg}.`);
+      }
+    }
+
+    const nextKnownDuolingoKeys = sanitizeResult.duolingoCheckSkipped
+      ? [...cache.knownDuolingoKeys]
+      : sanitizeResult.entries.filter((e) => e.source === 'duolingo').map((e) => e.id);
+    const nextCustomRomanizedKeys = !includeRomanizationColumn
+      ? [...(cache.customRomanizedKeys ?? [])]
+      : sanitizeResult.entries.filter((e) => e.romanizationCustomized).map((e) => e.id);
+    await storageRepo.saveCourseSyncCache({
+      ...cache,
+      knownDuolingoKeys: nextKnownDuolingoKeys,
+      customRomanizedKeys: nextCustomRomanizedKeys,
+    });
+
+    const baseStatus = sanitizeResult.duolingoCheckSkipped
+      ? `Sanitized ${sanitizeResult.entries.length} row(s) (removed ${sanitizeResult.removedIncompleteCount} incomplete).`
+      : `Sanitized ${sanitizeResult.entries.length} row(s): removed ${sanitizeResult.removedIncompleteCount} incomplete, ${sanitizeResult.removedStaleDuoCount} stale, re-inserted ${sanitizeResult.reinsertedDuoCount} Duolingo row(s).`;
+    const message =
+      removedSheetTitles.length > 0
+        ? `${baseStatus} Removed unused sheet(s): ${removedSheetTitles.join(', ')}.`
+        : baseStatus;
+    const warning = warnings.length > 0 ? warnings.join(' ') : undefined;
+
+    return {
+      status: 'succeeded',
+      message,
+      ...(warning !== undefined ? { warning } : {}),
+    };
+  });
 }
 
 export function registerBackgroundMessageListener(deps: BackgroundHandlerDeps = {}): void {
@@ -446,19 +934,44 @@ export function registerBackgroundMessageListener(deps: BackgroundHandlerDeps = 
         .catch((err: unknown) => {
           const messageText = err instanceof Error ? err.message : String(err);
           if (message.type === 'DUOVOCAB_GOOGLE_AUTH') {
-            sendResponse({ ok: false, error: messageText } satisfies BackgroundGoogleAuthResponse);
+            sendResponse({
+              ok: false,
+              error: toFriendlyGoogleAuthError(messageText),
+            } satisfies BackgroundGoogleAuthResponse);
           } else if (message.type === 'DUOVOCAB_CHECK_DUOLINGO_AUTH') {
             sendResponse({
               authenticated: false,
               reason: 'network_error',
               message: messageText,
             } satisfies DuolingoAuthResponse);
-          } else {
+          } else if (message.type === 'DUOVOCAB_FETCH_DUOLINGO') {
             sendResponse({
               ok: false,
               authenticated: false,
               error: messageText,
             } satisfies DuolingoLexemesResponse);
+          } else if (message.type === 'DUOVOCAB_GET_ACTIVE_JOBS') {
+            sendResponse({ ok: true, jobs: {} } satisfies BackgroundJobsStatusResponse);
+          } else {
+            const kind: BackgroundJobKind =
+              message.type === 'DUOVOCAB_RUN_SYNC'
+                ? 'sync'
+                : message.type === 'DUOVOCAB_RUN_SANITIZE'
+                  ? 'sanitize'
+                  : message.type === 'DUOVOCAB_CONNECT_GOOGLE'
+                    ? 'connect_google'
+                    : 'connect_anki';
+            sendResponse({
+              ok: false,
+              job: {
+                kind,
+                status: 'failed',
+                startedAt: Date.now(),
+                finishedAt: Date.now(),
+                error: messageText,
+              },
+              error: messageText,
+            } satisfies BackgroundJobResponse);
           }
         });
       return true;

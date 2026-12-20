@@ -32,13 +32,85 @@ export interface OperationStatus {
   readonly error?: string;
 }
 
+export const GOOGLE_SESSION_EXPIRED_MESSAGE =
+  "Your Google Sheets session has expired or you've been logged out. Please log in again.";
+
+const GOOGLE_INTERACTION_REQUIRED_RE =
+  /user interaction required|abortOnLoadForNonInteractive|timeoutMsForNonInteractive|interaction_required|login_required|consent_required|session expired|authorization expired/i;
+
 /**
- * Frozen Background <-> Popup runtime message protocol.
+ * Converts low-level browser identity / OAuth session errors into a minimal,
+ * user-friendly message without leaking internal API flag names.
+ */
+export function toFriendlyGoogleAuthError(raw: unknown, fallback?: string): string {
+  const message = raw instanceof Error ? raw.message : typeof raw === 'string' ? raw : '';
+  const trimmed = message.trim();
+  if (!trimmed) {
+    return fallback ?? GOOGLE_SESSION_EXPIRED_MESSAGE;
+  }
+  if (GOOGLE_INTERACTION_REQUIRED_RE.test(trimmed)) {
+    return GOOGLE_SESSION_EXPIRED_MESSAGE;
+  }
+  return trimmed;
+}
+
+export type BackgroundJobKind = 'sync' | 'sanitize' | 'connect_google' | 'connect_anki';
+
+export type BackgroundJobStatus = 'running' | 'succeeded' | 'failed';
+
+export interface BackgroundJobState {
+  readonly kind: BackgroundJobKind;
+  readonly status: BackgroundJobStatus;
+  readonly startedAt: number;
+  readonly finishedAt?: number;
+  readonly courseKey?: string;
+  readonly message?: string;
+  readonly warning?: string;
+  readonly warnings?: readonly string[];
+  readonly error?: string;
+  readonly syncResult?: SyncResult;
+  readonly ankiVersion?: number;
+}
+
+export type BackgroundJobStateMap = Readonly<Partial<Record<BackgroundJobKind, BackgroundJobState>>>;
+
+export interface BackgroundJobResponse {
+  readonly ok: boolean;
+  readonly job: BackgroundJobState;
+  readonly error?: string;
+}
+
+export interface BackgroundJobsStatusResponse {
+  readonly ok: true;
+  readonly jobs: BackgroundJobStateMap;
+}
+
+/**
+ * Background <-> Popup runtime message protocol.
  */
 export type BackgroundRequest =
   | { readonly type: 'DUOVOCAB_GOOGLE_AUTH'; readonly interactive: boolean; readonly clientId: string }
   | { readonly type: 'DUOVOCAB_CHECK_DUOLINGO_AUTH' }
-  | { readonly type: 'DUOVOCAB_FETCH_DUOLINGO'; readonly fromLanguage: string; readonly learningLanguage: string };
+  | { readonly type: 'DUOVOCAB_FETCH_DUOLINGO'; readonly fromLanguage: string; readonly learningLanguage: string }
+  | {
+      readonly type: 'DUOVOCAB_RUN_SYNC';
+      readonly courseKey: string;
+      readonly fromLanguage?: string;
+      readonly learningLanguage?: string;
+    }
+  | {
+      readonly type: 'DUOVOCAB_RUN_SANITIZE';
+      readonly courseKey: string;
+      readonly fromLanguage?: string;
+      readonly learningLanguage?: string;
+    }
+  | {
+      readonly type: 'DUOVOCAB_CONNECT_GOOGLE';
+      readonly clientId: string;
+      readonly courseKey: string;
+    }
+  | { readonly type: 'DUOVOCAB_CONNECT_ANKI' }
+  | { readonly type: 'DUOVOCAB_GET_ACTIVE_JOBS' };
 
 export type BackgroundGoogleAuthResponse =
   | { readonly ok: true; readonly accessToken: string; readonly expiresAt: number }

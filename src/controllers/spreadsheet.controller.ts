@@ -3,7 +3,14 @@ import {
   type AppSettings,
   type ConnectionState,
 } from '../models/settings';
-import type { BackgroundGoogleAuthResponse, CourseSyncCache } from '../models/sync';
+import {
+  GOOGLE_SESSION_EXPIRED_MESSAGE,
+  toFriendlyGoogleAuthError,
+  type BackgroundGoogleAuthResponse,
+  type BackgroundJobResponse,
+  type BackgroundJobsStatusResponse,
+  type CourseSyncCache,
+} from '../models/sync';
 import {
   computeEntryContentHash,
   formatCoursePairLabel,
@@ -368,10 +375,7 @@ export class SpreadsheetController {
       await this.ctx.onConnectionsChanged(cleared);
       throw new GoogleAuthError(
         401,
-        extractErrorMessage(
-          err,
-          'Google authentication expired. Please reconnect Google Sheets.',
-        ),
+        toFriendlyGoogleAuthError(err, GOOGLE_SESSION_EXPIRED_MESSAGE),
       );
     }
 
@@ -380,8 +384,8 @@ export class SpreadsheetController {
       await this.ctx.onConnectionsChanged(cleared);
       const reason =
         authResponse && !authResponse.ok && authResponse.error.trim().length > 0
-          ? authResponse.error
-          : 'Google authentication expired. Please reconnect Google Sheets.';
+          ? toFriendlyGoogleAuthError(authResponse.error, GOOGLE_SESSION_EXPIRED_MESSAGE)
+          : GOOGLE_SESSION_EXPIRED_MESSAGE;
       throw new GoogleAuthError(401, reason);
     }
 
@@ -538,12 +542,33 @@ export class SpreadsheetController {
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
         const entries = await this.readEntriesFromSheet(accessToken, meta, courseInfo);
 
+        let warning: string | undefined;
+        let statusMessage: string | undefined;
+        if (this.ctx.runBackgroundJobs) {
+          try {
+            const jobsRes = await this.ctx.sendBackgroundMessage<BackgroundJobsStatusResponse>({
+              type: 'DUOVOCAB_GET_ACTIVE_JOBS',
+            });
+            const sanitizeJob = jobsRes?.ok ? jobsRes.jobs.sanitize : undefined;
+            if (sanitizeJob?.status === 'running') {
+              statusMessage = 'Sanitizing spreadsheet...';
+            } else if (sanitizeJob?.status === 'succeeded' && sanitizeJob.courseKey === courseInfo.courseKey) {
+              statusMessage = sanitizeJob.message;
+              warning = sanitizeJob.warning;
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+
         const nextState: SpreadsheetState = {
           ...this.buildCourseStateFields(courseInfo, settings),
           entries,
           spreadsheetUrl: meta.spreadsheetUrl,
           loading: false,
           hasLoaded: true,
+          ...(warning !== undefined ? { warning } : {}),
+          ...(statusMessage !== undefined ? { statusMessage } : {}),
         };
         this.setState(nextState);
         return { result: nextState };
@@ -964,6 +989,46 @@ export class SpreadsheetController {
       try {
         const settings = await this.ctx.storageRepo.getSettings();
         const courseInfo = this.resolveCourseInfo(settings);
+
+        if (this.ctx.runBackgroundJobs) {
+          const jobRes = await this.ctx.sendBackgroundMessage<BackgroundJobResponse>({
+            type: 'DUOVOCAB_RUN_SANITIZE',
+            courseKey: courseInfo.courseKey,
+            ...(courseInfo.fromLanguage !== undefined
+              ? { fromLanguage: courseInfo.fromLanguage }
+              : {}),
+            ...(courseInfo.learningLanguage !== undefined
+              ? { learningLanguage: courseInfo.learningLanguage }
+              : {}),
+          });
+          if (!jobRes.ok) {
+            const error = toFriendlyGoogleAuthError(jobRes.error, 'Failed to sanitize spreadsheet.');
+            const latestConn = await this.ctx.storageRepo.getConnectionState();
+            await this.ctx.onConnectionsChanged(latestConn);
+            const nextState: SpreadsheetState = {
+              ...this.state,
+              loading: false,
+              error,
+            };
+            this.setState(nextState);
+            return { result: { ok: false, error, state: nextState }, error };
+          }
+          const { accessToken, connections } = await this.resolveValidAccessToken();
+          const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
+          const reloadedEntries = await this.readEntriesFromSheet(accessToken, meta, courseInfo);
+          const nextState: SpreadsheetState = {
+            ...this.buildCourseStateFields(courseInfo, settings),
+            entries: reloadedEntries,
+            spreadsheetUrl: meta.spreadsheetUrl,
+            loading: false,
+            hasLoaded: true,
+            ...(jobRes.job.warning !== undefined ? { warning: jobRes.job.warning } : {}),
+            ...(jobRes.job.message !== undefined ? { statusMessage: jobRes.job.message } : {}),
+          };
+          this.setState(nextState);
+          return { result: { ok: true, state: nextState } };
+        }
+
         const { accessToken, connections } = await this.resolveValidAccessToken();
         const meta = await this.ensureCourseSheetMeta(accessToken, connections, courseInfo.courseKey);
 

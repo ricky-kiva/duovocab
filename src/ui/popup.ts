@@ -302,6 +302,7 @@ export async function initPopupShell(
     onCourseChanged: handleCourseChanged,
     getActiveCourse: overrides.getActiveCourse ?? (() => activeCourse),
     onNavigateTab: switchTab,
+    runBackgroundJobs: overrides.runBackgroundJobs ?? !overrides.sendBackgroundMessage,
   };
 
   const cleanups: Array<() => void> = [];

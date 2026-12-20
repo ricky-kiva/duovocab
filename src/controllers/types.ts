@@ -21,6 +21,7 @@ export interface ControllerContext {
   readonly onCourseChanged?: (course: DuolingoCourse | null) => Promise<void> | void;
   readonly getActiveCourse?: () => DuolingoCourse | null;
   readonly onNavigateTab?: (tab: TabId) => void;
+  readonly runBackgroundJobs?: boolean;
 }
 
 export interface TabView {

@@ -6,7 +6,12 @@ import {
   type ConnectionState,
   type ExportOptionConfig,
 } from '../models/settings';
-import type { CourseSyncCache } from '../models/sync';
+import type {
+  BackgroundJobKind,
+  BackgroundJobState,
+  BackgroundJobStateMap,
+  CourseSyncCache,
+} from '../models/sync';
 import type { ExportFormat } from '../models/vocab';
 
 export interface StorageBackend {
@@ -18,7 +23,15 @@ export interface StorageBackend {
 const SETTINGS_STORAGE_KEY = 'duovocab_settings';
 const ACCORDION_STATES_STORAGE_KEY = 'duovocab:accordionStates';
 const CONNECTIONS_STORAGE_KEY = 'duovocab_connections';
+const BACKGROUND_JOBS_STORAGE_KEY = 'duovocab_background_jobs';
 const COURSE_CACHE_KEY_PREFIX = 'duovocab_course_cache:';
+
+const VALID_BACKGROUND_JOB_KINDS: readonly BackgroundJobKind[] = [
+  'sync',
+  'sanitize',
+  'connect_google',
+  'connect_anki',
+];
 
 const VALID_EXPORT_FORMATS: readonly ExportFormat[] = ['csv', 'xlsx', 'apkg', 'tsv'];
 
@@ -318,9 +331,80 @@ function sanitizeCourseSyncCache(courseKey: string, raw: unknown): CourseSyncCac
   };
 }
 
+function sanitizeBackgroundJobs(raw: unknown): BackgroundJobStateMap {
+  if (!isRecord(raw)) {
+    return {};
+  }
+  const out: Partial<Record<BackgroundJobKind, BackgroundJobState>> = {};
+  for (const kind of VALID_BACKGROUND_JOB_KINDS) {
+    const item = raw[kind];
+    if (!isRecord(item)) {
+      continue;
+    }
+    const status = item.status;
+    if (status !== 'running' && status !== 'succeeded' && status !== 'failed') {
+      continue;
+    }
+    const startedAt =
+      typeof item.startedAt === 'number' && Number.isFinite(item.startedAt)
+        ? item.startedAt
+        : 0;
+    const finishedAt =
+      typeof item.finishedAt === 'number' && Number.isFinite(item.finishedAt)
+        ? item.finishedAt
+        : undefined;
+    const courseKey = sanitizeOptionalString(item.courseKey);
+    const message = sanitizeOptionalString(item.message);
+    const warning = sanitizeOptionalString(item.warning);
+    const warnings = Array.isArray(item.warnings)
+      ? item.warnings.filter((w): w is string => typeof w === 'string')
+      : undefined;
+    const error = sanitizeOptionalString(item.error);
+    const ankiVersion =
+      typeof item.ankiVersion === 'number' && Number.isFinite(item.ankiVersion)
+        ? item.ankiVersion
+        : undefined;
+    const syncResult =
+      isRecord(item.syncResult) &&
+      typeof item.syncResult.addedCount === 'number' &&
+      typeof item.syncResult.updatedCount === 'number' &&
+      typeof item.syncResult.unchangedCount === 'number' &&
+      typeof item.syncResult.duolingoNewWordsCount === 'number' &&
+      typeof item.syncResult.sheetSynced === 'boolean' &&
+      typeof item.syncResult.ankiSynced === 'boolean' &&
+      Array.isArray(item.syncResult.warnings)
+        ? {
+            addedCount: item.syncResult.addedCount,
+            updatedCount: item.syncResult.updatedCount,
+            unchangedCount: item.syncResult.unchangedCount,
+            duolingoNewWordsCount: item.syncResult.duolingoNewWordsCount,
+            sheetSynced: item.syncResult.sheetSynced,
+            ankiSynced: item.syncResult.ankiSynced,
+            warnings: item.syncResult.warnings.filter((w): w is string => typeof w === 'string'),
+          }
+        : undefined;
+
+    out[kind] = {
+      kind,
+      status,
+      startedAt,
+      ...(finishedAt !== undefined ? { finishedAt } : {}),
+      ...(courseKey !== undefined ? { courseKey } : {}),
+      ...(message !== undefined ? { message } : {}),
+      ...(warning !== undefined ? { warning } : {}),
+      ...(warnings !== undefined ? { warnings } : {}),
+      ...(error !== undefined ? { error } : {}),
+      ...(syncResult !== undefined ? { syncResult } : {}),
+      ...(ankiVersion !== undefined ? { ankiVersion } : {}),
+    };
+  }
+  return out;
+}
+
 export class StorageRepository {
   private readonly backend: StorageBackend;
   private accordionWriteQueue: Promise<void> = Promise.resolve();
+  private backgroundJobWriteQueue: Promise<void> = Promise.resolve();
 
   constructor(backend?: StorageBackend) {
     this.backend = backend ?? createDefaultStorageBackend();
@@ -417,5 +501,26 @@ export class StorageRepository {
   async clearCourseSyncCache(courseKey: string): Promise<void> {
     const storageKey = `${COURSE_CACHE_KEY_PREFIX}${courseKey}`;
     await this.backend.remove(storageKey);
+  }
+
+  async getBackgroundJobs(): Promise<BackgroundJobStateMap> {
+    const result = await this.backend.get(BACKGROUND_JOBS_STORAGE_KEY);
+    return sanitizeBackgroundJobs(result[BACKGROUND_JOBS_STORAGE_KEY]);
+  }
+
+  async saveBackgroundJob(job: BackgroundJobState): Promise<BackgroundJobStateMap> {
+    let nextJobs: BackgroundJobStateMap = {};
+    const operation = this.backgroundJobWriteQueue.then(async () => {
+      const current = await this.getBackgroundJobs();
+      const updated = sanitizeBackgroundJobs({
+        ...current,
+        [job.kind]: job,
+      });
+      await this.backend.set({ [BACKGROUND_JOBS_STORAGE_KEY]: updated });
+      nextJobs = updated;
+    });
+    this.backgroundJobWriteQueue = operation.catch(() => undefined);
+    await operation;
+    return nextJobs;
   }
 }
