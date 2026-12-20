@@ -104,7 +104,7 @@ Always read and execute the corresponding skill before performing the task:
 | Task | Required Skill |
 |---|---|
 | Writing tests | `test-driven-development` |
-| Building or modifying UI | `frontend-ui-engineering` |
+| Building or modifying UI | `frontend-ui-engineering` & `frontend-design` |
 | Implementing application logic | `api-and-interface-design` |
 | Debugging or fixing errors | `debugging-and-error-recovery` |
 | Writing CI/CD pipelines and automation | `ci-cd-and-automation` |
