@@ -30,6 +30,22 @@ Browser extension to export your learned Duolingo words to Anki, Google Sheets, 
 - **Anki (Desktop):** Sends words to Anki using one deck per language, with standard and reversed cards. Romanization appears below the word when available.
 - **Runs in Background:** Syncing, cleaning your word list, and Google sign-in continue even after closing the popup.
 
+## Screenshots
+
+### Home Tab
+![Home Tab](docs/assets/screenshots/home-tab.jpg)
+
+### Sheets Tab
+![Sheets Tab](docs/assets/screenshots/sheets-tab.jpg)
+
+### Settings Tab
+![Settings Tab](docs/assets/screenshots/settings-tab.jpg)
+
+### Google Sheet Entries Preview
+![Google Sheet Entries Preview](docs/assets/screenshots/google-sheet-preview.jpg)
+
+### Anki Deck Entries Preview
+![Anki Deck Entries Preview](docs/assets/screenshots/anki-deck-preview.jpg)
 
 ## Supported Platforms
 
