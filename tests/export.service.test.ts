@@ -175,13 +175,13 @@ describe('export.service', () => {
       expect(rows[0]).toEqual(['Word', 'Translation', 'Tags']);
     });
 
-    it('uses standardized EN -> KO worksheet name and Duovocab (KO) filename when course languages are provided', () => {
+    it('uses standardized EN -> KO worksheet name and Korean [Duovocab] filename when course languages are provided', () => {
       const res = buildXlsxExport(sampleEntries, {
         deckTitle: 'Duovocab',
         fromLanguage: 'en',
         learningLanguage: 'ko',
       });
-      expect(res.filename).toBe('Duovocab (KO).xlsx');
+      expect(res.filename).toBe('Korean [Duovocab].xlsx');
       const wb = XLSX.read(res.data, { type: 'array' });
       expect(wb.SheetNames).toEqual(['EN -> KO']);
     });
@@ -194,7 +194,7 @@ describe('export.service', () => {
         deckTitle: 'Duovocab',
         learningLanguage: 'de',
       });
-      expect(csv.filename).toBe('Duovocab (DE).csv');
+      expect(csv.filename).toBe('German [Duovocab].csv');
       const csvText = new TextDecoder('utf-8').decode(csv.data.slice(3));
       expect(csvText.split('\r\n')[0]).toBe('Word,Translation,Tags');
 
@@ -299,12 +299,12 @@ describe('export.service', () => {
       }
     });
 
-    it('uses per-language Duovocab (KO) deck name and filename in APKG when learningLanguage is provided', async () => {
+    it('uses per-language Korean [Duovocab] deck name and filename in APKG when learningLanguage is provided', async () => {
       const res = await buildApkgExport(sampleEntries, {
         deckTitle: 'Duovocab',
         learningLanguage: 'ko',
       });
-      expect(res.filename).toBe('Duovocab (KO).apkg');
+      expect(res.filename).toBe('Korean [Duovocab].apkg');
 
       const zip = await JSZip.loadAsync(res.data);
       const dbBytes = await zip.file('collection.anki2')!.async('uint8array');
@@ -316,7 +316,7 @@ describe('export.service', () => {
           string,
           { id: number; name: string }
         >;
-        expect(Object.values(decks).some((d) => d.name === 'Duovocab (KO)')).toBe(true);
+        expect(Object.values(decks).some((d) => d.name === 'Korean [Duovocab]')).toBe(true);
       } finally {
         db.close();
       }

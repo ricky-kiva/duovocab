@@ -946,13 +946,13 @@ describe('HomeController & HomeView', () => {
     await ctrlDuo.init();
 
     const csvRes = await ctrlDuo.exportFormat('csv');
-    expect(csvRes?.filename).toBe('MyKorean (KO).csv');
+    expect(csvRes?.filename).toBe('Korean [MyKorean].csv');
     const csvText = new TextDecoder().decode(csvRes!.data);
     expect(csvText).toContain('사랑,love,sarang,duo');
     expect(hDuoOnly.downloadedFiles).toHaveLength(1);
 
     const apkgRes = await ctrlDuo.exportFormat('apkg');
-    expect(apkgRes?.filename).toBe('MyKorean (KO).apkg');
+    expect(apkgRes?.filename).toBe('Korean [MyKorean].apkg');
     const zip = await JSZip.loadAsync(apkgRes!.data);
     expect(zip.file('collection.anki2')).not.toBeNull();
 
@@ -990,7 +990,7 @@ describe('HomeController & HomeView', () => {
     await ctrlSheets.init();
 
     const xlsxWithManual = await ctrlSheets.exportFormat('xlsx');
-    expect(xlsxWithManual?.filename).toBe('MergedDeck (KO).xlsx');
+    expect(xlsxWithManual?.filename).toBe('Korean [MergedDeck].xlsx');
     const wb1 = XLSX.read(xlsxWithManual!.data, { type: 'array' });
     expect(wb1.SheetNames[0]).toBe('EN -> KO');
     const rows1 = XLSX.utils.sheet_to_json<string[]>(wb1.Sheets[wb1.SheetNames[0]!]!, { header: 1 });
@@ -1212,13 +1212,13 @@ describe('HomeController & HomeView', () => {
     await ctrl.init();
 
     const csvRes = await ctrl.exportFormat('csv');
-    expect(csvRes?.filename).toBe('Duovocab (DE).csv');
+    expect(csvRes?.filename).toBe('German [Duovocab].csv');
     const csvText = new TextDecoder().decode(csvRes!.data);
     expect(csvText.split('\n')[0]?.trim()).toBe('Word,Translation,Tags');
     expect(csvText).not.toContain('Romanization');
 
     const xlsxRes = await ctrl.exportFormat('xlsx');
-    expect(xlsxRes?.filename).toBe('Duovocab (DE).xlsx');
+    expect(xlsxRes?.filename).toBe('German [Duovocab].xlsx');
     const wb = XLSX.read(xlsxRes!.data, { type: 'array' });
     expect(wb.SheetNames).toEqual(['EN -> DE']);
     const rows = XLSX.utils.sheet_to_json<string[]>(wb.Sheets['EN -> DE']!, { header: 1 });

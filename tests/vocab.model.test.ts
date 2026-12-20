@@ -84,19 +84,20 @@ describe('vocab.ts course & deck naming helpers', () => {
   });
 
   describe('buildLanguageDeckTitle', () => {
-    it('formats per-language Anki deck title using uppercase ISO code', () => {
-      expect(buildLanguageDeckTitle('Duovocab', 'ko')).toBe('Duovocab (KO)');
-      expect(buildLanguageDeckTitle('Duovocab', 'de')).toBe('Duovocab (DE)');
-      expect(buildLanguageDeckTitle('Duovocab', 'ja')).toBe('Duovocab (JA)');
-      expect(buildLanguageDeckTitle('Duovocab', 'zh-CN')).toBe('Duovocab (ZH)');
-      expect(buildLanguageDeckTitle(undefined, 'ko')).toBe('Duovocab (KO)');
-      expect(buildLanguageDeckTitle('   ', 'fr')).toBe('Duovocab (FR)');
-      expect(buildLanguageDeckTitle('Custom Deck', 'es')).toBe('Custom Deck (ES)');
+    it('formats exported deck title as Full_language_name [deck_name_in_setting]', () => {
+      expect(buildLanguageDeckTitle('duovocab', 'ko')).toBe('Korean [duovocab]');
+      expect(buildLanguageDeckTitle('Duovocab', 'ko')).toBe('Korean [Duovocab]');
+      expect(buildLanguageDeckTitle('Duovocab', 'de')).toBe('German [Duovocab]');
+      expect(buildLanguageDeckTitle('Duovocab', 'ja')).toBe('Japanese [Duovocab]');
+      expect(buildLanguageDeckTitle('Duovocab', 'zh-CN')).toBe('Chinese [Duovocab]');
+      expect(buildLanguageDeckTitle(undefined, 'ko')).toBe('Korean [Duovocab]');
+      expect(buildLanguageDeckTitle('   ', 'fr')).toBe('French [Duovocab]');
+      expect(buildLanguageDeckTitle('Custom Deck', 'es')).toBe('Spanish [Custom Deck]');
     });
 
-    it('avoids double-appending the language suffix when already present', () => {
-      expect(buildLanguageDeckTitle('Duovocab (KO)', 'ko')).toBe('Duovocab (KO)');
-      expect(buildLanguageDeckTitle('Duovocab (ko)', 'ko')).toBe('Duovocab (ko)');
+    it('avoids double-wrapping when already formatted as Full_language_name [title]', () => {
+      expect(buildLanguageDeckTitle('Korean [duovocab]', 'ko')).toBe('Korean [duovocab]');
+      expect(buildLanguageDeckTitle('korean [My Deck]', 'ko')).toBe('korean [My Deck]');
     });
 
     it('returns trimmed baseTitle when learningLanguage is omitted', () => {

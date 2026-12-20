@@ -190,15 +190,15 @@ export function buildLanguageDeckTitle(
   if (!learningLanguage || learningLanguage.trim().length === 0) {
     return cleanedBase;
   }
-  const isoCode = extractLanguageBaseCode(learningLanguage).toUpperCase();
-  if (!isoCode) {
+  const languageName = getLanguageName(learningLanguage);
+  if (!languageName) {
     return cleanedBase;
   }
-  const suffix = ` (${isoCode})`;
-  if (cleanedBase.toUpperCase().endsWith(suffix.toUpperCase())) {
+  const prefix = `${languageName} [`;
+  if (cleanedBase.toLowerCase().startsWith(prefix.toLowerCase()) && cleanedBase.endsWith(']')) {
     return cleanedBase;
   }
-  return `${cleanedBase}${suffix}`;
+  return `${languageName} [${cleanedBase}]`;
 }
 
 /**
