@@ -14,34 +14,32 @@
   <a href="https://www.mozilla.org/firefox/"><img src="https://img.shields.io/badge/Android%20142%2B-7542E5?logo=firefoxbrowser&amp;logoColor=white" alt="Firefox Android 142+"></a>
 </p>
 
-Browser extension to export your learned Duolingo words to Anki, Google Sheets, CSV, XLSX, or TSV, with optional romanization for non-Roman scripts.
+Browser extension to export your learned Duolingo words to Anki, Google Sheets, CSV, XLSX, APKG, or TSV, with optional romanization for non-Roman scripts.
+
+## Features
+- **Duolingo Extraction:** Extracts words from your logged-in Duolingo account.
+- **Exports:** Supports **CSV**, **XLSX**, **APKG**, and **TSV**. TSV is hidden by default; customize export order and visibility in **Settings**.
+- **Romanization:** Automatically added for non-Roman languages and can be disabled in **Settings**. Korean **Simplify Romanization** makes certain vowel combinations easier to read. Changes apply the next time you click **Sanitize** or **Sync**.
+- **Google Sheets (`SHEETS` tab):** Stores each course in a separate tab in your Google Drive.
+  - Keeps Duolingo words clearly identified with a `duo` tag.
+  - Add or remove tags from multiple words at once.
+  - **Sanitize** removes incomplete or outdated entries, updates romanization, and organizes the list.
+  - **Fill Romanization** is available for non-Roman languages.
+  - Import CSV, TSV, XLSX, and XLS files using the provided CSV or XLSX templates.
+- **Sync & Field Priority:** Each sync adds only new words from Duolingo and also applies your latest Google Sheets changes. Words and translations come from Duolingo, while tags and customized romanization come from Google Sheets. Enable **Also export non-Duolingo words** to include manually added entries.
+- **Anki (Desktop):** Sends words to Anki using one deck per language, with standard and reversed cards. Romanization appears below the word when available.
+- **Runs in Background:** Syncing, cleaning your word list, and Google sign-in continue even after closing the popup.
+
 
 ## Supported Platforms
 
 | Browser | Minimum Version | Notes |
 | --- | --- | --- |
-| Google Chrome (Desktop) | `>= 107`\* | Google Sheets sync and AnkiConnect desktop sync |
-| Mozilla Firefox (Desktop) | `>= 140.0` | Google Sheets sync and AnkiConnect desktop sync |
-| Mozilla Firefox (Android) | `>= 142.0` | Popup and `Extensions -> Duovocab -> Settings`; tab-based Google sign-in; manual `.apkg` export only (no AnkiConnect auto-sync) |
+| Google Chrome (Desktop) | `>= 107`\* | Google Sheets and AnkiConnect desktop sync |
+| Mozilla Firefox (Desktop) | `>= 140.0` | Google Sheets and AnkiConnect desktop sync |
+| Mozilla Firefox (Android) | `>= 142.0` | Popup and `Extensions -> Duovocab -> Settings`; manual `.apkg` export only (no AnkiConnect sync) |
 
-\*Based on Vite 7's default build target (`manifest.json` does not set `minimum_chrome_version`).
-
-**Not included in V1:** Opera, iOS Safari, AnkiWeb login, non-Korean Simplify Romanization, and audio in `.apkg` files.
-
-## Features
-
-- **Duolingo Extraction:** Uses your logged-in `duolingo.com` session with `350–750ms` request jitter, retry backoff on `429`/`5xx`, a fallback on `/practice-hub/words`, and automatic course switch-and-restore for inactive courses ([ADR 0001](docs/adr/0001-duolingo-course-switch-restore.md)).
-- **Romanization:** Added only for non-Roman scripts and can be turned off in **Settings**. Korean **Simplify Romanization** converts `ㅓ→ô`, `ㅕ→yô`, `ㅡ→ē`, `ㅐ→ê`, `ㅒ→yê`, `ㅙ→wê`, word-final `ㅢ→e`, and word-medial `ㅢ→ēi`. Changes apply on the next **Sanitize** or **Sync**.
-- **Exports:** **CSV**, **XLSX**, **APKG**, and **TSV** (**TSV** is hidden by default; visibility and order are customizable in **Settings**).
-- **Google Sheets (`SHEETS` tab):** Stores data at Drive `Duovocab/Duovocab` with one sheet per course (e.g., `EN -> KO`). Supports:
-  - Read-only `duo` tag sorted first and kept at the top of the sheet.
-  - Bulk add/remove tags by ascending or descending range (index starts at row `2`).
-  - **Sanitize** (removes incomplete rows and stale `duo` entries, updates romanization, re-sorts).
-  - **Fill Romanization** (shown only for non-Roman courses).
-  - **Import** (`.csv`, `.tsv`, `.xlsx`, `.xls`) with `.csv` and `.xlsx` templates.
-- **Sync & Field Priority:** Incremental sync (new words only) applies to Duolingo words; connected Google Sheets edits are always synced. For Duolingo words, Duolingo owns **Word** and **Translation**, while Sheets owns **Tags** and customized **Romanization**. Toggle **Also export non-Duolingo words** to include manual rows.
-- **Anki (Desktop):** Uses AnkiConnect (`http://127.0.0.1:8765`), creates one deck per language (`<Language> [<Deck Title>]`, e.g., `Korean [Duovocab]`), uses **Basic (and reversed card)**, and puts romanization in `<summary style="font-size: 0.8em;">` on the back.
-- **Runs in Background:** Sync, sanitize, and Google sign-in continue even if you close the popup.
+\*Not pinned in `manifest.json`; reflects the build target.
 
 ## Quick Start
 
@@ -60,21 +58,19 @@ Browser extension to export your learned Duolingo words to Anki, Google Sheets, 
    - **Firefox Desktop:** `npx web-ext run --source-dir dist` (or load `dist/manifest.json` in `about:debugging`).
    - **Firefox Android:** `npx web-ext run --target=firefox-android --source-dir dist` with USB debugging enabled.
 
-No `.env` file is needed; the public Google OAuth Client ID is in [src/models/settings.ts](src/models/settings.ts).
-
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| `npm run build` | Build popup, content script, and background worker into `dist/` |
+| `npm run build` | Build the extension into `dist/` |
 | `npm run dev` | Watch-rebuild the popup |
 | `npm test` | Run unit, integration, performance, and BDD tests |
-| `npm run test:bdd` | Run Gherkin BDD tests (`tests/bdd`) |
-| `npm run test:e2e` | Run Chromium MV3 Playwright tests (`tests/e2e/extension.spec.ts`) |
-| `npm run typecheck` | Run TypeScript check (`tsc --noEmit`) |
+| `npm run test:bdd` | Run BDD tests |
+| `npm run test:e2e` | Run Chromium E2E tests |
+| `npm run typecheck` | Type-check TypeScript |
 | `npm run lint` | Run ESLint |
-| `npm run lint:ext` | Run `web-ext lint` on `dist/` |
-| `npm run verify:archive` | Build `.zip` and check contents, version, icon dimensions, and secrets |
+| `npm run lint:ext` | Lint `dist/` with `web-ext` |
+| `npm run verify:archive` | Build `.zip` and verify contents, version, icons, and secrets |
 
 ## Architecture
 
@@ -90,29 +86,16 @@ src/
 └── content/       # Duolingo page bridge
 ```
 
-- **ADRs:** [ADR 0001 — Course Switch-and-Restore](docs/adr/0001-duolingo-course-switch-restore.md)
-- **Design:** [DESIGN.md](DESIGN.md)
-- **Specs:** [mission.md](specs/mission.md), [tech-stack.md](specs/tech-stack.md), [roadmap.md](specs/roadmap.md)
-- **Release checklist:** [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
+## Privacy & Security
 
-> Some lines in `specs/mission.md`, `specs/tech-stack.md`, and `docs/RELEASE_CHECKLIST.md` predate recent merges (e.g., Firefox Android AnkiConnectDroid removal, PR `#58–#66`). Treat source code, `package.json`, and `manifest.json` as authoritative.
-
-## CI & Releases
-
-- **CI** ([ci.yml](.github/workflows/ci.yml)): Runs `lint`, `typecheck`, `test`, `build`, `lint:ext`, `verify:archive`, `npm audit --omit=dev --audit-level=high`, and Chromium `e2e` on pushes/PRs to `main` (skips docs/markdown changes).
-- **Releases** ([release.yml](.github/workflows/release.yml)): On `v*` tags, checks version parity (`package.json` and `manifest.json`), runs quality checks, and publishes the `.zip` and `SHA256SUMS.txt` to GitHub Releases (prerelease if the tag contains `-`).
-
-## Security & Privacy
-
-- Permissions: `storage`, `identity`, `tabs`, `cookies`, `declarativeNetRequestWithHostAccess`.
-- Hosts: `duolingo.com`, `googleapis.com`, `sheets.googleapis.com`, `http://127.0.0.1:8765/*`.
-- Local `assets/sql-wasm.wasm` under `script-src 'self' 'wasm-unsafe-eval'; object-src 'self';`.
-- `data_collection_permissions.required: ["none"]`; no Duolingo passwords or OAuth secrets stored or committed.
-- Escapes HTML in Anki cards and enforces safe HTTPS URLs on sheet links.
+- Only accesses Duolingo, Google Drive/Sheets, and local AnkiConnect.
+- Collects no user data and stores no Duolingo passwords or OAuth secrets.
 
 ## Contributing
 
-1. Create an issue for the change.
+1. Create an issue.
 2. Branch from `main` (`feat/...`, `fix/...`, `docs/...`).
-3. Commit with `<type>: <short description>`, add/update tests, and run `lint`, `typecheck`, `test`, and `build`.
-4. Open a PR linked to the issue. See [AGENTS.md](AGENTS.md) for full workflow rules.
+3. Commit as `<type>: <summary>`, add or update tests, and run `lint`, `typecheck`, `test`, and `build`.
+4. Open a PR linked to the issue.
+
+© 2026 Ricky Fadel M. All rights reserved.
