@@ -49,8 +49,33 @@ export interface IdentityApiLike {
   launchWebAuthFlow(details: { url: string; interactive: boolean }): Promise<string | undefined>;
 }
 
+export interface TabsOAuthTab {
+  readonly id?: number;
+  readonly url?: string;
+}
+
+export interface TabsOAuthChangeInfo {
+  readonly url?: string;
+  readonly status?: string;
+}
+
+export interface TabsOAuthApiLike {
+  create(props: { url: string; active?: boolean }): Promise<TabsOAuthTab>;
+  remove(tabId: number): Promise<void>;
+  addOnUpdatedListener(
+    listener: (tabId: number, changeInfo: TabsOAuthChangeInfo, tab: TabsOAuthTab) => void,
+  ): void;
+  removeOnUpdatedListener(
+    listener: (tabId: number, changeInfo: TabsOAuthChangeInfo, tab: TabsOAuthTab) => void,
+  ): void;
+  addOnRemovedListener(listener: (tabId: number) => void): void;
+  removeOnRemovedListener(listener: (tabId: number) => void): void;
+}
+
 export interface BackgroundHandlerDeps {
   readonly identityApi?: IdentityApiLike;
+  readonly tabsOAuthApi?: TabsOAuthApiLike;
+  readonly oauthTabTimeoutMs?: number;
   readonly duolingoRepo?: DuolingoRepository;
   readonly storageRepo?: StorageRepository;
   readonly sheetsRepo?: SheetsRepository;
@@ -65,6 +90,15 @@ const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_OAUTH_SCOPES =
   'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets';
 const DEFAULT_TOKEN_EXPIRY_SECONDS = 3600;
+const DEFAULT_OAUTH_TAB_TIMEOUT_MS = 5 * 60 * 1000;
+
+/**
+ * Deterministic Firefox `identity.getRedirectURL()` equivalent for `manifest.json`
+ * `browser_specific_settings.gecko.id` (`duovocab@duovocab.ext`).
+ * Used only when `browser.identity` is unavailable (e.g. Firefox for Android).
+ */
+export const FIREFOX_OAUTH_REDIRECT_URI =
+  'https://557c32d1290419f2a84605690c463df0af89b537.extensions.allizom.org/';
 
 const DUOLINGO_DNR_RULE_ID = 1;
 const DUOLINGO_DNR_PATCH_RULE_ID = 2;
@@ -79,6 +113,20 @@ interface DeclarativeNetRequestApiLike {
   }): Promise<void> | void;
 }
 
+interface BrowserTabsEventLike<T extends (...args: never[]) => void> {
+  readonly addListener?: (listener: T) => void;
+  readonly removeListener?: (listener: T) => void;
+}
+
+interface BrowserTabsLike {
+  readonly create?: (props: { url: string; active?: boolean }) => Promise<TabsOAuthTab> | void;
+  readonly remove?: (tabId: number) => Promise<void> | void;
+  readonly onUpdated?: BrowserTabsEventLike<
+    (tabId: number, changeInfo: TabsOAuthChangeInfo, tab: TabsOAuthTab) => void
+  >;
+  readonly onRemoved?: BrowserTabsEventLike<(tabId: number) => void>;
+}
+
 interface BackgroundGlobalShape {
   readonly browser?: {
     readonly declarativeNetRequest?: DeclarativeNetRequestApiLike;
@@ -86,6 +134,7 @@ interface BackgroundGlobalShape {
       getRedirectURL?: (path?: string) => string;
       launchWebAuthFlow?: (details: { url: string; interactive: boolean }) => Promise<string | undefined>;
     };
+    readonly tabs?: BrowserTabsLike;
     readonly runtime?: {
       readonly onMessage?: {
         addListener(listener: (message: unknown) => Promise<unknown> | void): void;
@@ -109,6 +158,7 @@ interface BackgroundGlobalShape {
         callback?: (responseUrl?: string) => void,
       ) => Promise<string | undefined> | void;
     };
+    readonly tabs?: BrowserTabsLike;
     readonly runtime?: {
       readonly lastError?: { readonly message?: string };
       readonly onMessage?: {
@@ -184,6 +234,183 @@ function getDefaultIdentityApi(): IdentityApiLike | null {
   return null;
 }
 
+function getDefaultTabsOAuthApi(): TabsOAuthApiLike | null {
+  const g = globalThis as unknown as BackgroundGlobalShape;
+  const tabs = g.browser?.tabs ?? g.chrome?.tabs;
+  if (
+    !tabs ||
+    typeof tabs.create !== 'function' ||
+    typeof tabs.remove !== 'function' ||
+    typeof tabs.onUpdated?.addListener !== 'function' ||
+    typeof tabs.onUpdated?.removeListener !== 'function' ||
+    typeof tabs.onRemoved?.addListener !== 'function' ||
+    typeof tabs.onRemoved?.removeListener !== 'function'
+  ) {
+    return null;
+  }
+
+  return {
+    create: (props) => Promise.resolve(tabs.create!(props) ?? {}),
+    remove: (tabId) => Promise.resolve(tabs.remove!(tabId)),
+    addOnUpdatedListener: (listener) => tabs.onUpdated!.addListener!(listener),
+    removeOnUpdatedListener: (listener) => tabs.onUpdated!.removeListener!(listener),
+    addOnRemovedListener: (listener) => tabs.onRemoved!.addListener!(listener),
+    removeOnRemovedListener: (listener) => tabs.onRemoved!.removeListener!(listener),
+  };
+}
+
+function generateOAuthState(): string {
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new Error('Secure random generator is unavailable in this environment.');
+  }
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function matchesOAuthRedirectUri(candidateUrl: string, expectedRedirectUri: string): boolean {
+  try {
+    const candidate = new URL(candidateUrl);
+    const expected = new URL(expectedRedirectUri);
+    return candidate.origin === expected.origin && candidate.pathname === expected.pathname;
+  } catch {
+    return false;
+  }
+}
+
+async function launchTabOAuthFlow(params: {
+  readonly tabsApi: TabsOAuthApiLike;
+  readonly authUrl: string;
+  readonly redirectUri: string;
+  readonly timeoutMs: number;
+}): Promise<string | undefined> {
+  const { tabsApi, authUrl, redirectUri, timeoutMs } = params;
+
+  return new Promise<string | undefined>((resolve, reject) => {
+    let targetTabId: number | null = null;
+    let settled = false;
+    const earlyRedirects = new Map<number, string>();
+    const earlyRemoved = new Set<number>();
+
+    const cleanup = (): void => {
+      clearTimeout(timeoutId);
+      tabsApi.removeOnUpdatedListener(onUpdated);
+      tabsApi.removeOnRemovedListener(onRemoved);
+      earlyRedirects.clear();
+      earlyRemoved.clear();
+    };
+
+    const closeTabBestEffort = (tabId: number | null): void => {
+      if (tabId === null) {
+        return;
+      }
+      void tabsApi.remove(tabId).catch(() => undefined);
+    };
+
+    const settleResolve = (value: string | undefined, shouldCloseTab: boolean): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      const tabToClose = targetTabId;
+      cleanup();
+      if (shouldCloseTab) {
+        closeTabBestEffort(tabToClose);
+      }
+      resolve(value);
+    };
+
+    const settleReject = (err: Error, shouldCloseTab: boolean): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      const tabToClose = targetTabId;
+      cleanup();
+      if (shouldCloseTab) {
+        closeTabBestEffort(tabToClose);
+      }
+      reject(err);
+    };
+
+    const onUpdated = (tabId: number, changeInfo: TabsOAuthChangeInfo, tab: TabsOAuthTab): void => {
+      const candidateUrl = changeInfo.url ?? tab.url;
+      if (!candidateUrl || !matchesOAuthRedirectUri(candidateUrl, redirectUri)) {
+        return;
+      }
+      if (targetTabId === null) {
+        earlyRedirects.set(tabId, candidateUrl);
+        return;
+      }
+      if (tabId === targetTabId) {
+        settleResolve(candidateUrl, true);
+      }
+    };
+
+    const onRemoved = (tabId: number): void => {
+      if (targetTabId === null) {
+        earlyRemoved.add(tabId);
+        return;
+      }
+      if (tabId === targetTabId) {
+        settleResolve(undefined, false);
+      }
+    };
+
+    const timeoutId = setTimeout(() => {
+      settleReject(new Error('Google OAuth sign-in timed out. Please try again.'), true);
+    }, timeoutMs);
+
+    tabsApi.addOnUpdatedListener(onUpdated);
+    tabsApi.addOnRemovedListener(onRemoved);
+
+    tabsApi.create({ url: authUrl, active: true }).then(
+      (created) => {
+        if (settled) {
+          return;
+        }
+        if (typeof created.id !== 'number') {
+          settleReject(new Error('Failed to open Google sign-in tab.'), false);
+          return;
+        }
+        targetTabId = created.id;
+        const earlyUrl = earlyRedirects.get(targetTabId);
+        if (earlyUrl) {
+          settleResolve(earlyUrl, true);
+          return;
+        }
+        if (created.url && matchesOAuthRedirectUri(created.url, redirectUri)) {
+          settleResolve(created.url, true);
+          return;
+        }
+        if (earlyRemoved.has(targetTabId)) {
+          settleResolve(undefined, false);
+          return;
+        }
+        earlyRedirects.clear();
+        earlyRemoved.clear();
+      },
+      (err: unknown) => {
+        settleReject(
+          err instanceof Error ? err : new Error('Failed to open Google sign-in tab.'),
+          false,
+        );
+      },
+    );
+  });
+}
+
 const TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const activeBackgroundJobs = new Map<BackgroundJobKind, Promise<BackgroundJobResponse>>();
 
@@ -238,13 +465,15 @@ export function buildGoogleOAuthUrl(params: {
   readonly clientId: string;
   readonly redirectUri: string;
   readonly interactive: boolean;
+  readonly state?: string;
 }): string {
   const baseQuery =
     `${GOOGLE_AUTH_ENDPOINT}` +
     `?client_id=${encodeURIComponent(params.clientId)}` +
     `&redirect_uri=${encodeURIComponent(params.redirectUri)}` +
     `&response_type=token` +
-    `&scope=${encodeURIComponent(GOOGLE_OAUTH_SCOPES)}`;
+    `&scope=${encodeURIComponent(GOOGLE_OAUTH_SCOPES)}` +
+    (params.state ? `&state=${encodeURIComponent(params.state)}` : '');
 
   return params.interactive ? `${baseQuery}&prompt=consent` : baseQuery;
 }
@@ -252,6 +481,7 @@ export function buildGoogleOAuthUrl(params: {
 export function parseGoogleOAuthHashResponse(
   redirectResponseUrl: string,
   nowMs = Date.now(),
+  expectedState?: string,
 ): BackgroundGoogleAuthResponse {
   const trimmed = redirectResponseUrl.trim();
   if (!trimmed) {
@@ -271,6 +501,16 @@ export function parseGoogleOAuthHashResponse(
         : '';
 
   const params = new URLSearchParams(rawParams);
+  if (expectedState !== undefined) {
+    const returnedState = params.get('state') ?? '';
+    if (!returnedState || !constantTimeEqual(returnedState, expectedState)) {
+      return {
+        ok: false,
+        error: 'Google OAuth state mismatch. Please try connecting again.',
+      };
+    }
+  }
+
   const oauthError = params.get('error');
   if (oauthError) {
     const description = params.get('error_description');
@@ -315,10 +555,69 @@ async function handleGoogleAuthRequest(
 
   const identityApi = deps.identityApi ?? getDefaultIdentityApi();
   if (!identityApi) {
-    return {
-      ok: false,
-      error: 'Browser identity API is unavailable in this environment.',
-    };
+    const tabsApi = deps.tabsOAuthApi ?? getDefaultTabsOAuthApi();
+    if (!tabsApi) {
+      return {
+        ok: false,
+        error: 'Browser identity API is unavailable in this environment.',
+      };
+    }
+
+    if (!request.interactive) {
+      return {
+        ok: false,
+        error: GOOGLE_SESSION_EXPIRED_MESSAGE,
+      };
+    }
+
+    let state: string;
+    try {
+      state = generateOAuthState();
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Secure random generator is unavailable.',
+      };
+    }
+
+    const authUrl = buildGoogleOAuthUrl({
+      clientId: effectiveClientId,
+      redirectUri: FIREFOX_OAUTH_REDIRECT_URI,
+      interactive: true,
+      state,
+    });
+
+    try {
+      const responseUrl = await launchTabOAuthFlow({
+        tabsApi,
+        authUrl,
+        redirectUri: FIREFOX_OAUTH_REDIRECT_URI,
+        timeoutMs: deps.oauthTabTimeoutMs ?? DEFAULT_OAUTH_TAB_TIMEOUT_MS,
+      });
+      if (!responseUrl) {
+        return {
+          ok: false,
+          error: 'Google OAuth flow was cancelled or returned no response.',
+        };
+      }
+      const parsed = parseGoogleOAuthHashResponse(
+        responseUrl,
+        (deps.now ?? Date.now)(),
+        state,
+      );
+      if (!parsed.ok) {
+        return {
+          ok: false,
+          error: toFriendlyGoogleAuthError(parsed.error),
+        };
+      }
+      return parsed;
+    } catch (err) {
+      return {
+        ok: false,
+        error: toFriendlyGoogleAuthError(err),
+      };
+    }
   }
 
   let redirectUri: string;
