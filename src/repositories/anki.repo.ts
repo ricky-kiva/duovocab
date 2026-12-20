@@ -1,4 +1,10 @@
+import { normalizeWordKey } from '../models/vocab';
 import { ANKI_MODEL_NAME } from '../services/anki-card.service';
+
+export interface AnkiNoteOptions {
+  readonly allowDuplicate?: boolean;
+  readonly duplicateScope?: 'deck' | 'collection';
+}
 
 export interface AnkiNoteInput {
   readonly deckName: string;
@@ -8,6 +14,7 @@ export interface AnkiNoteInput {
     readonly Back: string;
   };
   readonly tags: readonly string[];
+  readonly options?: AnkiNoteOptions;
 }
 
 export interface AnkiNoteInfo {
@@ -53,6 +60,84 @@ export interface AnkiRepositoryDeps {
 
 export function isAnkiDuplicateError(err: unknown): boolean {
   return err instanceof Error && /duplicate/i.test(err.message);
+}
+
+export function escapeAnkiQueryValue(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+const DUOVOCAB_WORD_DIV_RE = /<div[^>]*class=["']duovocab-word["'][^>]*>([\s\S]*?)<\/div>/i;
+
+function unescapeHtmlEntities(input: string): string {
+  return input
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+export function extractWordFromAnkiBack(backHtml: string): string {
+  const match = DUOVOCAB_WORD_DIV_RE.exec(backHtml);
+  if (!match) {
+    return '';
+  }
+  return unescapeHtmlEntities(match[1] ?? '').trim();
+}
+
+const NOTES_INFO_CHUNK_SIZE = 200;
+
+export interface AnkiDeckState {
+  readonly noteIds: ReadonlySet<number>;
+  readonly byWord: Map<string, AnkiNoteInfo>;
+}
+
+/**
+ * Loads existing note IDs and normalized word map for the target Anki deck.
+ * Scoped strictly to `deck:"<deckName>"` so words in other language decks are never conflated.
+ */
+export async function loadExistingDeckState(
+  ankiRepo: AnkiRepository,
+  deckName: string,
+  baseUrl?: string,
+): Promise<AnkiDeckState> {
+  const escapedDeck = escapeAnkiQueryValue(deckName);
+  const foundIds = await ankiRepo.findNotes(`deck:"${escapedDeck}"`, baseUrl);
+  const noteIds = new Set<number>(foundIds);
+  const byWord = new Map<string, AnkiNoteInfo>();
+
+  if (foundIds.length === 0) {
+    return { noteIds, byWord };
+  }
+
+  for (let i = 0; i < foundIds.length; i += NOTES_INFO_CHUNK_SIZE) {
+    const chunk = foundIds.slice(i, i + NOTES_INFO_CHUNK_SIZE);
+    const infoList = await ankiRepo.notesInfo(chunk, baseUrl);
+    for (const info of infoList) {
+      noteIds.add(info.noteId);
+      const backHtml = info.fields.Back?.value ?? '';
+      const word = extractWordFromAnkiBack(backHtml);
+      const key = normalizeWordKey(word);
+      if (key.length > 0 && !byWord.has(key)) {
+        byWord.set(key, info);
+      }
+    }
+  }
+
+  return { noteIds, byWord };
+}
+
+/**
+ * Loads existing notes in the target Anki deck keyed by normalized word from Back HTML.
+ * Scoped strictly to `deck:"<deckName>"` so words in other language decks are never conflated.
+ */
+export async function loadExistingDeckWordsMap(
+  ankiRepo: AnkiRepository,
+  deckName: string,
+  baseUrl?: string,
+): Promise<Map<string, AnkiNoteInfo>> {
+  const state = await loadExistingDeckState(ankiRepo, deckName, baseUrl);
+  return state.byWord;
 }
 
 export class AnkiConnectError extends Error {
@@ -343,6 +428,18 @@ export class DefaultAnkiRepository implements AnkiRepository {
           Back: note.fields.Back,
         },
         tags: [...note.tags],
+        ...(note.options !== undefined
+          ? {
+              options: {
+                ...(note.options.allowDuplicate !== undefined
+                  ? { allowDuplicate: note.options.allowDuplicate }
+                  : {}),
+                ...(note.options.duplicateScope !== undefined
+                  ? { duplicateScope: note.options.duplicateScope }
+                  : {}),
+              },
+            }
+          : {}),
       }));
 
       try {

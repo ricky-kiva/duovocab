@@ -13,6 +13,7 @@ import { createSettingsView } from '../src/ui/views/settings.view';
 import { initPopupShell } from '../src/ui/popup';
 import { DEFAULT_GOOGLE_CLIENT_ID, type ConnectionState } from '../src/models/settings';
 import type { BackgroundRequest, OperationStatus } from '../src/models/sync';
+import type { DuolingoCourse } from '../src/models/vocab';
 import type { AnkiRepository } from '../src/repositories/anki.repo';
 import type {
   DuolingoAuthResponse,
@@ -117,6 +118,7 @@ function createTestContext(overrides: {
   sendBackgroundMessage?: <T>(req: BackgroundRequest) => Promise<T>;
   onLoadingChange?: (status: OperationStatus) => void;
   onConnectionsChanged?: (connections: ConnectionState) => Promise<void> | void;
+  getActiveCourse?: () => DuolingoCourse | null;
 } = {}): {
   ctx: ControllerContext;
   storageRepo: StorageRepository;
@@ -152,6 +154,7 @@ function createTestContext(overrides: {
       connectionChanges.push(connections);
       await overrides.onConnectionsChanged?.(connections);
     },
+    ...(overrides.getActiveCourse ? { getActiveCourse: overrides.getActiveCourse } : {}),
   };
 
   return { ctx, storageRepo, sheetsRepo, ankiRepo, loadingEvents, connectionChanges };
@@ -810,6 +813,79 @@ describe('SettingsView', () => {
       container.querySelectorAll('#export-options-list li.export-option-item'),
     ).map((li) => (li as HTMLElement).dataset.format);
     expect(orderedFormats).toEqual(['csv', 'xlsx', 'tsv', 'apkg']);
+
+    view.unmount();
+    container.remove();
+  });
+
+  it('hides Romanization section for Roman-script courses, shows it for non-Roman courses reactively, and renders SVG arrow buttons in Exports', async () => {
+    let activeCourse: DuolingoCourse | null = {
+      id: 'DUOLINGO_DE_EN',
+      title: 'German',
+      fromLanguage: 'en',
+      learningLanguage: 'de',
+    };
+    const { ctx } = createTestContext({
+      getActiveCourse: () => activeCourse,
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const view = createSettingsView(ctx) as ReturnType<typeof createSettingsView> & {
+      refreshForCourse(): void;
+    };
+    view.mount(container);
+    await flushMicrotasks();
+
+    const romSection = container.querySelector(
+      'section[data-accordion-id="settings.romanization"]',
+    ) as HTMLElement;
+    expect(romSection.hidden).toBe(true);
+    expect(romSection.classList.contains('is-hidden')).toBe(true);
+
+    // Export order buttons use accessible inline SVG arrows with no "Up"/"Down" text
+    const moveCsvUp = container.querySelector(
+      '#export-options-list button[data-action="move-up"][data-format="csv"]',
+    ) as HTMLButtonElement;
+    const moveCsvDown = container.querySelector(
+      '#export-options-list button[data-action="move-down"][data-format="csv"]',
+    ) as HTMLButtonElement;
+    expect(moveCsvUp.classList.contains('export-order-btn')).toBe(true);
+    expect(moveCsvDown.classList.contains('export-order-btn')).toBe(true);
+    expect(moveCsvUp.textContent?.trim()).toBe('');
+    expect(moveCsvDown.textContent?.trim()).toBe('');
+    expect(moveCsvUp.getAttribute('aria-label')).toBe('Move CSV up');
+    expect(moveCsvUp.getAttribute('title')).toBe('Move CSV up');
+    expect(moveCsvDown.getAttribute('aria-label')).toBe('Move CSV down');
+    expect(moveCsvDown.getAttribute('title')).toBe('Move CSV down');
+    expect(moveCsvUp.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+    expect(moveCsvDown.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+
+    // Switch to non-Roman course (Korean) -> Romanization section appears immediately
+    activeCourse = {
+      id: 'DUOLINGO_KO_EN',
+      title: 'Korean',
+      fromLanguage: 'en',
+      learningLanguage: 'ko',
+    };
+    view.refreshForCourse();
+    expect(romSection.hidden).toBe(false);
+    expect(romSection.classList.contains('is-hidden')).toBe(false);
+
+    // Switch back to Roman course (Spanish) -> hides again
+    activeCourse = {
+      id: 'DUOLINGO_ES_EN',
+      title: 'Spanish',
+      fromLanguage: 'en',
+      learningLanguage: 'es',
+    };
+    view.refreshForCourse();
+    expect(romSection.hidden).toBe(true);
+
+    // No active course -> visible fallback
+    activeCourse = null;
+    view.refreshForCourse();
+    expect(romSection.hidden).toBe(false);
 
     view.unmount();
     container.remove();

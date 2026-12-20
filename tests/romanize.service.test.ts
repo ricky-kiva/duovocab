@@ -5,7 +5,9 @@ import {
   isChinese,
   isJapanese,
   isKorean,
+  isNonRomanLanguage,
   isNonRomanScript,
+  shouldIncludeRomanizationColumn,
   transliterateWord,
 } from '../src/services/romanize.service';
 
@@ -258,6 +260,30 @@ describe('romanize.service', () => {
       // Kanji disambiguation by learningLanguage ('ja' -> '', 'zh' -> pinyin)
       expect(formatVocabRomanization('日本語', standardOpts, 'ja')).toBe('');
       expect(formatVocabRomanization('日本語', standardOpts, 'zh')).toBe('rì běn yǔ');
+    });
+  });
+
+  describe('language-level Romanization rules', () => {
+    it('classifies non-Roman and Roman-script languages accurately by ISO base code', () => {
+      for (const nonRoman of ['ko', 'ja', 'zh', 'zh-CN', 'ru', 'uk', 'el', 'ar', 'fa', 'he', 'hi', 'th', 'ka', 'hy', 'am', 'sr']) {
+        expect(isNonRomanLanguage(nonRoman), nonRoman).toBe(true);
+      }
+      for (const latin of ['en', 'de', 'fr', 'es', 'it', 'pt', 'pt-BR', 'nl', 'vi', 'tr', 'pl', 'sv', 'da', 'no', 'fi', 'cs', 'hu', 'ro', 'id', 'ga', 'cy', 'la', 'eo', 'sw', 'zu']) {
+        expect(isNonRomanLanguage(latin), latin).toBe(false);
+      }
+      expect(isNonRomanLanguage(undefined)).toBe(false);
+      expect(isNonRomanLanguage('')).toBe(false);
+    });
+
+    it('shouldIncludeRomanizationColumn returns true only for non-Roman courses when not disabled', () => {
+      expect(shouldIncludeRomanizationColumn('ko', false)).toBe(true);
+      expect(shouldIncludeRomanizationColumn('ja', false)).toBe(true);
+      expect(shouldIncludeRomanizationColumn('zh-CN', false)).toBe(true);
+      expect(shouldIncludeRomanizationColumn('ko', true)).toBe(false);
+      expect(shouldIncludeRomanizationColumn('de', false)).toBe(false);
+      expect(shouldIncludeRomanizationColumn('es', false)).toBe(false);
+      expect(shouldIncludeRomanizationColumn('fr', false)).toBe(false);
+      expect(shouldIncludeRomanizationColumn(undefined, false)).toBe(false);
     });
   });
 });

@@ -29,6 +29,178 @@ export interface VocabEntry {
   readonly contentHash: string;          // Fast deterministic hash of word|translation|romanization|tags
 }
 
+export interface LanguageOption {
+  readonly code: string;
+  readonly name: string;
+}
+
+export interface ParsedCourseSheetName {
+  readonly fromLanguage: string;
+  readonly learningLanguage: string;
+  readonly label: string;
+}
+
+const STRICT_COURSE_SHEET_RE = /^([A-Z]{2,3}) -> ([A-Z]{2,3})$/;
+const MANAGED_COURSE_SHEET_RE = /^([a-z]{2,3})\s*(?:->|→)\s*([a-z]{2,3})$/i;
+
+function extractLanguageBaseCode(code: string): string {
+  return (code.trim().split(/[-_]/)[0] ?? '').trim();
+}
+
+export const LANGUAGE_OPTIONS: readonly LanguageOption[] = [
+  { code: 'am', name: 'Amharic' },
+  { code: 'ar', name: 'Arabic' },
+  { code: 'hy', name: 'Armenian' },
+  { code: 'as', name: 'Assamese' },
+  { code: 'be', name: 'Belarusian' },
+  { code: 'bn', name: 'Bengali' },
+  { code: 'bg', name: 'Bulgarian' },
+  { code: 'ca', name: 'Catalan' },
+  { code: 'zh', name: 'Chinese' },
+  { code: 'cs', name: 'Czech' },
+  { code: 'da', name: 'Danish' },
+  { code: 'dv', name: 'Dhivehi' },
+  { code: 'nl', name: 'Dutch' },
+  { code: 'dz', name: 'Dzongkha' },
+  { code: 'en', name: 'English' },
+  { code: 'eo', name: 'Esperanto' },
+  { code: 'fi', name: 'Finnish' },
+  { code: 'fr', name: 'French' },
+  { code: 'ka', name: 'Georgian' },
+  { code: 'de', name: 'German' },
+  { code: 'el', name: 'Greek' },
+  { code: 'gu', name: 'Gujarati' },
+  { code: 'ht', name: 'Haitian Creole' },
+  { code: 'hw', name: 'Hawaiian' },
+  { code: 'he', name: 'Hebrew' },
+  { code: 'hi', name: 'Hindi' },
+  { code: 'hu', name: 'Hungarian' },
+  { code: 'id', name: 'Indonesian' },
+  { code: 'ga', name: 'Irish' },
+  { code: 'it', name: 'Italian' },
+  { code: 'ja', name: 'Japanese' },
+  { code: 'kl', name: 'Kalaallisut' },
+  { code: 'kn', name: 'Kannada' },
+  { code: 'kk', name: 'Kazakh' },
+  { code: 'km', name: 'Khmer' },
+  { code: 'ko', name: 'Korean' },
+  { code: 'ky', name: 'Kyrgyz' },
+  { code: 'lo', name: 'Lao' },
+  { code: 'la', name: 'Latin' },
+  { code: 'mk', name: 'Macedonian' },
+  { code: 'ml', name: 'Malayalam' },
+  { code: 'mr', name: 'Marathi' },
+  { code: 'mn', name: 'Mongolian' },
+  { code: 'my', name: 'Myanmar (Burmese)' },
+  { code: 'nv', name: 'Navajo' },
+  { code: 'ne', name: 'Nepali' },
+  { code: 'no', name: 'Norwegian' },
+  { code: 'or', name: 'Odia' },
+  { code: 'ps', name: 'Pashto' },
+  { code: 'fa', name: 'Persian' },
+  { code: 'pl', name: 'Polish' },
+  { code: 'pt', name: 'Portuguese' },
+  { code: 'pa', name: 'Punjabi' },
+  { code: 'ro', name: 'Romanian' },
+  { code: 'ru', name: 'Russian' },
+  { code: 'gd', name: 'Scottish Gaelic' },
+  { code: 'sr', name: 'Serbian' },
+  { code: 'si', name: 'Sinhala' },
+  { code: 'es', name: 'Spanish' },
+  { code: 'sw', name: 'Swahili' },
+  { code: 'sv', name: 'Swedish' },
+  { code: 'tg', name: 'Tajik' },
+  { code: 'ta', name: 'Tamil' },
+  { code: 'te', name: 'Telugu' },
+  { code: 'th', name: 'Thai' },
+  { code: 'bo', name: 'Tibetan' },
+  { code: 'ti', name: 'Tigrinya' },
+  { code: 'tr', name: 'Turkish' },
+  { code: 'uk', name: 'Ukrainian' },
+  { code: 'ur', name: 'Urdu' },
+  { code: 'vi', name: 'Vietnamese' },
+  { code: 'cy', name: 'Welsh' },
+  { code: 'yi', name: 'Yiddish' },
+  { code: 'zu', name: 'Zulu' },
+];
+
+const LANGUAGE_NAME_MAP = new Map<string, string>(
+  LANGUAGE_OPTIONS.map((opt) => [opt.code, opt.name]),
+);
+
+const LANGUAGE_CODE_ALIASES: Readonly<Record<string, string>> = {
+  zs: 'zh',
+  dn: 'nl',
+  nb: 'no',
+  nn: 'no',
+  iw: 'he',
+};
+
+export function getLanguageName(code: string): string {
+  const base = extractLanguageBaseCode(code).toLowerCase();
+  if (!base) {
+    return '';
+  }
+  const canonical = LANGUAGE_CODE_ALIASES[base] ?? base;
+  return LANGUAGE_NAME_MAP.get(canonical) ?? base.toUpperCase();
+}
+
+export function formatCoursePairLabel(fromLanguage: string, learningLanguage: string): string {
+  const from = extractLanguageBaseCode(fromLanguage).toUpperCase();
+  const learning = extractLanguageBaseCode(learningLanguage).toUpperCase();
+  return `${from} -> ${learning}`;
+}
+
+export function parseStrictCourseSheetName(sheetName: string): ParsedCourseSheetName | null {
+  const trimmed = sheetName.trim();
+  const match = STRICT_COURSE_SHEET_RE.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const fromUpper = match[1]!;
+  const learningUpper = match[2]!;
+  return {
+    fromLanguage: fromUpper.toLowerCase(),
+    learningLanguage: learningUpper.toLowerCase(),
+    label: `${fromUpper} -> ${learningUpper}`,
+  };
+}
+
+export function isLegacyDuovocabSheetTitle(sheetName: string): boolean {
+  const trimmed = sheetName.trim();
+  if (STRICT_COURSE_SHEET_RE.test(trimmed)) {
+    return false;
+  }
+  return MANAGED_COURSE_SHEET_RE.test(trimmed);
+}
+
+export function isDuovocabManagedSheetTitle(sheetName: string): boolean {
+  return MANAGED_COURSE_SHEET_RE.test(sheetName.trim());
+}
+
+export function isDefaultBlankSheetTitle(sheetName: string): boolean {
+  return sheetName.trim().toLowerCase() === 'sheet1';
+}
+
+export function buildLanguageDeckTitle(
+  baseTitle: string | undefined,
+  learningLanguage?: string,
+): string {
+  const cleanedBase = baseTitle?.trim() || 'Duovocab';
+  if (!learningLanguage || learningLanguage.trim().length === 0) {
+    return cleanedBase;
+  }
+  const languageName = getLanguageName(learningLanguage);
+  if (!languageName) {
+    return cleanedBase;
+  }
+  const prefix = `${languageName} [`;
+  if (cleanedBase.toLowerCase().startsWith(prefix.toLowerCase()) && cleanedBase.endsWith(']')) {
+    return cleanedBase;
+  }
+  return `${languageName} [${cleanedBase}]`;
+}
+
 /**
  * Normalizes a word key for O(1) Map lookup: word.trim().normalize('NFC').toLowerCase().
  */

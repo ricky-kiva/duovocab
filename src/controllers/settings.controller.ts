@@ -7,11 +7,14 @@ import {
   type ExportOptionConfig,
 } from '../models/settings';
 import type { ExportFormat } from '../models/vocab';
+import { isNonRomanLanguage } from '../services/romanize.service';
 import type { ControllerContext } from './types';
 
 export interface SettingsState {
   readonly settings: AppSettings;
   readonly connections: ConnectionState;
+  readonly learningLanguage?: string;
+  readonly isNonRomanCourse: boolean;
   readonly statusMessage?: string;
   readonly errorMessage?: string;
 }
@@ -56,13 +59,53 @@ export class SettingsController {
 
   constructor(ctx: ControllerContext) {
     this.ctx = ctx;
+    const initialCourse = this.resolveCourseScriptState(DEFAULT_APP_SETTINGS);
     this.state = {
       settings: {
         ...DEFAULT_APP_SETTINGS,
         exportOptions: DEFAULT_EXPORT_OPTIONS.map((opt) => ({ ...opt })),
       },
       connections: { ...DEFAULT_CONNECTION_STATE },
+      ...(initialCourse.learningLanguage !== undefined
+        ? { learningLanguage: initialCourse.learningLanguage }
+        : {}),
+      isNonRomanCourse: initialCourse.isNonRomanCourse,
     };
+  }
+
+  private resolveCourseScriptState(settings: AppSettings): {
+    readonly learningLanguage?: string;
+    readonly isNonRomanCourse: boolean;
+  } {
+    const activeCourse = this.ctx.getActiveCourse?.() ?? null;
+    const learningLanguage =
+      activeCourse?.learningLanguage?.trim() ||
+      settings.selectedLearningLanguage?.trim() ||
+      undefined;
+    return {
+      ...(learningLanguage !== undefined ? { learningLanguage } : {}),
+      isNonRomanCourse: learningLanguage ? isNonRomanLanguage(learningLanguage) : true,
+    };
+  }
+
+  refreshForCourse(): SettingsState {
+    const courseState = this.resolveCourseScriptState(this.state.settings);
+    if (
+      courseState.learningLanguage === this.state.learningLanguage &&
+      courseState.isNonRomanCourse === this.state.isNonRomanCourse
+    ) {
+      return this.state;
+    }
+
+    const nextState: SettingsState = {
+      ...this.state,
+      ...(courseState.learningLanguage !== undefined
+        ? { learningLanguage: courseState.learningLanguage }
+        : { learningLanguage: undefined }),
+      isNonRomanCourse: courseState.isNonRomanCourse,
+    };
+    this.setState(nextState);
+    return nextState;
   }
 
   getState(): SettingsState {
@@ -91,10 +134,15 @@ export class SettingsController {
         this.ctx.storageRepo.getConnectionState(),
       ]);
 
+      const courseState = this.resolveCourseScriptState(settings);
       const nextState: SettingsState = {
         ...this.state,
         settings,
         connections,
+        ...(courseState.learningLanguage !== undefined
+          ? { learningLanguage: courseState.learningLanguage }
+          : { learningLanguage: undefined }),
+        isNonRomanCourse: courseState.isNonRomanCourse,
         statusMessage: undefined,
         errorMessage: undefined,
       };

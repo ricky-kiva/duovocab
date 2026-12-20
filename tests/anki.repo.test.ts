@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AnkiConnectError,
   DefaultAnkiRepository,
+  extractWordFromAnkiBack,
+  loadExistingDeckWordsMap,
   type AnkiNoteInput,
 } from '../src/repositories/anki.repo';
 import { ANKI_CARD_CSS, ANKI_MODEL_NAME } from '../src/services/anki-card.service';
@@ -363,6 +365,43 @@ describe('anki.repo', () => {
       expect(requests.map((r) => r.body.action)).toEqual(['addNotes', 'addNote', 'addNote']);
     });
 
+    it('serializes optional allowDuplicate and duplicateScope options in addNotes and addNote fallback', async () => {
+      const notes: AnkiNoteInput[] = [
+        {
+          deckName: 'Korean [Duovocab]',
+          modelName: ANKI_MODEL_NAME,
+          fields: { Front: 'is, am, are', Back: '<div class="duovocab-word">이에요</div>' },
+          tags: ['duo'],
+          options: { allowDuplicate: true, duplicateScope: 'deck' },
+        },
+        {
+          deckName: 'Korean [Duovocab]',
+          modelName: ANKI_MODEL_NAME,
+          fields: { Front: 'is, am, are', Back: '<div class="duovocab-word">예요</div>' },
+          tags: ['duo'],
+          options: { allowDuplicate: true, duplicateScope: 'deck' },
+        },
+      ];
+
+      const { fetchFn, requests } = createMockFetch((req) => {
+        if (req.body.action === 'addNotes') {
+          return ankiErr("['cannot create note because it is a duplicate']");
+        }
+        if (req.body.action === 'addNote') {
+          return ankiOk(3001);
+        }
+        throw new Error(`Unexpected action: ${req.body.action}`);
+      });
+
+      const repo = new DefaultAnkiRepository({ fetchFn });
+      await repo.addNotes(notes);
+
+      const batchNotes = requests[0]!.body.params?.notes as Array<Record<string, unknown>>;
+      expect(batchNotes[0]?.options).toEqual({ allowDuplicate: true, duplicateScope: 'deck' });
+      const fallbackNote = requests[1]!.body.params?.note as Record<string, unknown>;
+      expect(fallbackNote.options).toEqual({ allowDuplicate: true, duplicateScope: 'deck' });
+    });
+
     it('throws AnkiConnectError when json.error is non-null or HTTP request fails or times out', async () => {
       const repoApiErr = new DefaultAnkiRepository({
         fetchFn: async () => ankiErr('Note was not found: 999'),
@@ -399,6 +438,62 @@ describe('anki.repo', () => {
       const assertion = expect(pending).rejects.toThrowError(AnkiConnectError);
       await vi.advanceTimersByTimeAsync(15_000);
       await assertion;
+    });
+  });
+
+  describe('deck-scoped duplicate lookup helpers', () => {
+    it('extracts and unescapes words from Duovocab card Back HTML', () => {
+      expect(
+        extractWordFromAnkiBack(
+          '<div class="duovocab-word">한국어</div>\n<summary style="font-size: 0.8em;">hangukeo</summary>',
+        ),
+      ).toBe('한국어');
+      expect(
+        extractWordFromAnkiBack('<div class="duovocab-word">A &amp; &lt;B&gt; &quot;C&quot; &#39;D&#39;</div>'),
+      ).toBe('A & <B> "C" \'D\'');
+      expect(extractWordFromAnkiBack('plain word')).toBe('');
+    });
+
+    it('loads normalized word map strictly scoped to target deck', async () => {
+      const { fetchFn, requests } = createMockFetch((req) => {
+        if (req.body.action === 'findNotes') {
+          return ankiOk([101, 102]);
+        }
+        if (req.body.action === 'notesInfo') {
+          return ankiOk([
+            {
+              noteId: 101,
+              modelName: ANKI_MODEL_NAME,
+              fields: {
+                Front: { value: 'apple' },
+                Back: { value: '<div class="duovocab-word">사과</div>' },
+              },
+              tags: ['duo'],
+            },
+            {
+              noteId: 102,
+              modelName: ANKI_MODEL_NAME,
+              fields: {
+                Front: { value: 'hello' },
+                Back: { value: '<div class="duovocab-word">  Café  </div>' },
+              },
+              tags: ['duo'],
+            },
+          ]);
+        }
+        throw new Error(`Unexpected action: ${req.body.action}`);
+      });
+
+      const repo = new DefaultAnkiRepository({ fetchFn });
+      const map = await loadExistingDeckWordsMap(repo, 'Korean [Duovocab]', 'http://127.0.0.1:8765');
+
+      expect(requests[0]!.body).toEqual({
+        action: 'findNotes',
+        version: 6,
+        params: { query: 'deck:"Korean [Duovocab]"' },
+      });
+      expect(map.get('사과')?.noteId).toBe(101);
+      expect(map.get('café')?.noteId).toBe(102);
     });
   });
 });

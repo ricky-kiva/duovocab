@@ -76,6 +76,13 @@ interface MockSheetsHarness {
       options: { readonly includeRomanizationColumn: boolean },
     ) => void
   >;
+  readonly cleanupSheetsMock: Mock<
+    (
+      accessToken: string,
+      spreadsheetId: string,
+      options: { readonly keepSheetTitles: readonly string[] },
+    ) => Promise<readonly string[]>
+  >;
 }
 
 function createMockSheetsHarness(
@@ -97,6 +104,7 @@ function createMockSheetsHarness(
     ensureTabMock: vi.fn(),
     readRowsMock: vi.fn(),
     writeSheetMock: vi.fn(),
+    cleanupSheetsMock: vi.fn(async () => []),
     repo: {
       async ensureDuovocabSpreadsheet(accessToken, courseKey) {
         harness.ensureSpreadsheetMock(accessToken, courseKey);
@@ -116,6 +124,15 @@ function createMockSheetsHarness(
           sheetTitle: courseKey,
         };
         return harness.meta;
+      },
+      async listSheetTabs() {
+        return [{ sheetId: harness.meta.sheetId, title: harness.meta.sheetTitle, index: 0 }];
+      },
+      async deleteUnusedDefaultSheet1() {
+        return false;
+      },
+      async cleanupDuovocabSheets(accessToken, spreadsheetId, options) {
+        return harness.cleanupSheetsMock(accessToken, spreadsheetId, options);
       },
       async readAllRows(accessToken, spreadsheetId, sheetTitle) {
         harness.readRowsMock(accessToken, spreadsheetId, sheetTitle);
@@ -325,7 +342,7 @@ describe('SpreadsheetController', () => {
     expect(harness.sheets.writeCalls[0]!.rows[0]!.romanization).toBe('yôu-edited');
   });
 
-  it('bulkTag() applies valid range tags and returns validation error cleanly without writing on invalid bounds', async () => {
+  it('bulkTag() applies 2-based ascending/descending range tags and returns validation error cleanly on header row 1', async () => {
     const harness = await createTestContext({
       initialRows: [
         { word: '하나', translation: 'one', romanization: 'hana', tags: 'duo' },
@@ -336,11 +353,17 @@ describe('SpreadsheetController', () => {
     const controller = new SpreadsheetController(harness.ctx);
     await controller.loadRows();
 
-    const badResult = await controller.bulkTag({ kind: 'index', start: '3', end: '1' }, 'unit1');
+    const badResult = await controller.bulkTag({ kind: 'index', start: '1', end: '2' }, 'unit1');
     expect(badResult.ok).toBe(false);
     expect(badResult.matchedCount).toBe(0);
-    expect(badResult.error).toMatch(/start <= end/i);
+    expect(badResult.error).toMatch(/2/);
     expect(harness.sheets.writeCalls).toHaveLength(0);
+
+    const descResult = await controller.bulkTag({ kind: 'index', start: '4', end: '2' }, 'all');
+    expect(descResult.ok).toBe(true);
+    expect(descResult.matchedCount).toBe(3);
+    expect(descResult.state.entries[0]!.tags).toEqual(['duo', 'all']);
+    expect(harness.sheets.writeCalls).toHaveLength(1);
 
     const goodResult = await controller.bulkTag(
       { kind: 'word', start: '둘', end: '셋' },
@@ -348,9 +371,65 @@ describe('SpreadsheetController', () => {
     );
     expect(goodResult.ok).toBe(true);
     expect(goodResult.matchedCount).toBe(2);
-    expect(goodResult.state.entries[1]!.tags).toEqual(['duo', 'numbers', 'core']);
-    expect(goodResult.state.entries[2]!.tags).toEqual(['manual', 'numbers', 'core']);
-    expect(harness.sheets.writeCalls).toHaveLength(1);
+    expect(goodResult.state.entries[1]!.tags).toEqual(['duo', 'all', 'numbers', 'core']);
+    expect(goodResult.state.entries[2]!.tags).toEqual(['manual', 'all', 'numbers', 'core']);
+    expect(harness.sheets.writeCalls).toHaveLength(2);
+  });
+
+  it('bulkRemoveTags() removes non-protected tags, protects duo with warning, and updateRow() prevents stripping duo', async () => {
+    const harness = await createTestContext({
+      initialRows: [
+        { word: '하나', translation: 'one', romanization: 'hana', tags: 'duo, oldtag' },
+        { word: '둘', translation: 'two', romanization: 'dul', tags: 'duo, keep' },
+      ],
+    });
+    const controller = new SpreadsheetController(harness.ctx);
+    await controller.loadRows();
+
+    const removeRes = await controller.bulkRemoveTags(
+      { kind: 'index', start: '3', end: '2' },
+      'oldtag, duo',
+    );
+    expect(removeRes.ok).toBe(true);
+    expect(removeRes.removedTagCount).toBe(1);
+    expect(removeRes.blockedProtectedTags).toEqual(['duo']);
+    expect(removeRes.warning).toMatch(/duo.*protected/i);
+    expect(removeRes.state.entries[0]!.tags).toEqual(['duo']);
+    expect(removeRes.state.entries[1]!.tags).toEqual(['duo', 'keep']);
+
+    const afterEdit = await controller.updateRow(0, { tags: ['custom'] });
+    expect(afterEdit.entries[0]!.tags).toEqual(['duo', 'custom']);
+    expect(afterEdit.entries[0]!.source).toBe('duolingo');
+  });
+
+  it('refreshForCourse() updates courseLabel, isNonRomanCourse, and includeRomanizationColumn reactively', async () => {
+    const harness = await createTestContext({
+      initialRows: [{ word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' }],
+    });
+    const controller = new SpreadsheetController(harness.ctx);
+    const koState = await controller.loadRows();
+    expect(koState.courseLabel).toBe('EN -> KO');
+    expect(koState.isNonRomanCourse).toBe(true);
+    expect(koState.includeRomanizationColumn).toBe(true);
+
+    harness.setActiveCourse({
+      id: 'DUOLINGO_DE_EN',
+      title: 'German',
+      fromLanguage: 'en',
+      learningLanguage: 'de',
+    });
+    await controller.refreshForCourse();
+    const deState = controller.getState();
+    expect(deState.courseLabel).toBe('EN -> DE');
+    expect(deState.isNonRomanCourse).toBe(false);
+    expect(deState.includeRomanizationColumn).toBe(false);
+    expect(deState.entries).toEqual([]);
+    expect(deState.hasLoaded).toBe(false);
+
+    harness.sheets.rows = [{ word: 'Apfel', translation: 'apple', romanization: '', tags: 'duo' }];
+    await controller.loadRows();
+    await controller.updateRow(0, { word: 'Apfel', translation: 'apple (fresh)' });
+    expect(harness.sheets.writeCalls.at(-1)?.includeRomanizationColumn).toBe(false);
   });
 
   it('sanitize() prunes stale duo rows and updates knownDuolingoKeys when Duolingo is logged in, and skips duo pruning with warning when logged out', async () => {
@@ -429,6 +508,38 @@ describe('SpreadsheetController', () => {
     const updatedCache = await loggedInHarness.storageRepo.getCourseSyncCache('en->ko');
     expect(updatedCache.knownDuolingoKeys).toEqual(['사과', '우유']);
     expect(updatedCache.customRomanizedKeys).toEqual(['사과']);
+    expect(loggedInHarness.sheets.cleanupSheetsMock).toHaveBeenCalledWith(
+      'tok-valid',
+      'sheet-123',
+      { keepSheetTitles: ['en->ko', 'EN -> KO'] },
+    );
+  });
+
+  it('sanitize() reports removed unused Duovocab sheets while preserving unrelated user sheets', async () => {
+    const harness = await createTestContext({
+      initialRows: [{ word: '사과', translation: 'apple', romanization: 'sagwa', tags: 'duo' }],
+      connections: {
+        googleSheetTabs: { 'en->ko': 77, 'en->de': 88 },
+      },
+    });
+    harness.sheets.cleanupSheetsMock.mockResolvedValueOnce(['Sheet1', 'en->fr']);
+    const controller = new SpreadsheetController(harness.ctx);
+    await controller.loadRows();
+
+    const res = await controller.sanitize();
+    expect(res.ok).toBe(true);
+    expect(harness.sheets.cleanupSheetsMock).toHaveBeenCalledWith(
+      'tok-valid',
+      'sheet-123',
+      { keepSheetTitles: ['en->ko', 'EN -> KO', 'en->de', 'EN -> DE'] },
+    );
+    expect(res.removedSheetTitles).toEqual(['Sheet1', 'en->fr']);
+    expect(res.state.statusMessage).toContain('Sheet1, en->fr');
+
+    harness.sheets.cleanupSheetsMock.mockRejectedValueOnce(new Error('quota exceeded'));
+    const failCleanupRes = await controller.sanitize();
+    expect(failCleanupRes.ok).toBe(true);
+    expect(failCleanupRes.state.warning).toMatch(/could not remove unused sheets/i);
   });
 
   it('fillRomanization() populates missing non-Roman manual words and writes to Google Sheet', async () => {
@@ -451,7 +562,7 @@ describe('SpreadsheetController', () => {
     expect(harness.sheets.writeCalls).toHaveLength(1);
   });
 
-  it('importFile() parses .csv and .xlsx files, strips duo, marks manual, and persists to Google Sheet', async () => {
+  it('importFile() parses valid .csv and strict EN -> KO .xlsx files, skips invalid sheets with warning, and rejects bad formats', async () => {
     const harness = await createTestContext({
       initialRows: [
         { word: '한국어', translation: 'Korean', romanization: 'hangukeo', tags: 'duo' },
@@ -464,27 +575,46 @@ describe('SpreadsheetController', () => {
       'extra.csv',
       '\uFEFFWord,Translation,Romanization,Tags\n김치,kimchi,, "duo, food"\n',
     );
-    const csvRes = await controller.importFile(csvFile);
+    const csvRes = await controller.importFile(csvFile, { fromLanguage: 'en', learningLanguage: 'ko' });
     expect(csvRes.ok).toBe(true);
     expect(csvRes.importedCount).toBe(1);
+    expect(csvRes.importedSheets).toEqual(['EN -> KO']);
     const kimchi = csvRes.state.entries.find((e) => e.word === '김치')!;
     expect(kimchi.source).toBe('manual');
     expect(kimchi.tags).toEqual(['food']);
     expect(kimchi.romanization).toBe('gimchi');
     expect(harness.sheets.writeCalls).toHaveLength(1);
 
-    const ws = XLSX.utils.aoa_to_sheet([
-      ['Word', 'Translation', 'Romanization', 'Tags'],
-      ['우유', 'milk', 'custom-milk', 'duo, drink'],
-    ]);
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Word', 'Translation', 'Romanization', 'Tags'],
+        ['우유', 'milk', 'custom-milk', 'duo, drink'],
+      ]),
+      'EN -> KO',
+    );
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Word', 'Translation', 'Tags'],
+        ['skipme', 'nope', ''],
+      ]),
+      'Sheet1',
+    );
     const xlsxBytes = new Uint8Array(
       XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer,
     );
-    const xlsxRes = await controller.importFile(makeMockFile('extra.xlsx', xlsxBytes));
+    const xlsxRes = await controller.importFile(makeMockFile('extra.xlsx', xlsxBytes), {
+      fromLanguage: 'fr',
+      learningLanguage: 'de',
+    });
     expect(xlsxRes.ok).toBe(true);
+    expect(xlsxRes.ignoredLanguageSelection).toBe(true);
     expect(xlsxRes.importedCount).toBe(1);
+    expect(xlsxRes.importedSheets).toEqual(['EN -> KO']);
+    expect(xlsxRes.skippedSheets.map((s) => s.sheetName)).toEqual(['Sheet1']);
+    expect(xlsxRes.state.warning).toContain('Sheet1');
     const milk = xlsxRes.state.entries.find((e) => e.word === '우유')!;
     expect(milk.source).toBe('manual');
     expect(milk.tags).toEqual(['drink']);
@@ -499,7 +629,7 @@ describe('SpreadsheetController', () => {
     expect(badFileRes.error).toMatch(/unsupported/i);
   });
 
-  it('downloadBaseTemplate() generates UTF-8 BOM CSV with 4 or 3 columns depending on disableRomanization', async () => {
+  it('downloadTemplate() generates CSV and XLSX templates with course-named Excel sheet and matching Roman/non-Roman columns', async () => {
     const downloads: DownloadFilePayload[] = [];
     const harness = await createTestContext({
       settings: { disableRomanization: false },
@@ -510,18 +640,24 @@ describe('SpreadsheetController', () => {
       },
     });
 
-    const res4 = await controller.downloadBaseTemplate();
+    const res4 = await controller.downloadTemplate('csv');
     expect(res4.ok).toBe(true);
     expect(downloads).toHaveLength(1);
     expect(downloads[0]!.filename).toBe('duovocab-template.csv');
     const text4 = new TextDecoder('utf-8').decode(downloads[0]!.data.slice(3));
     expect(text4.startsWith('Word,Translation,Romanization,Tags\r\n')).toBe(true);
 
+    const resXlsx = await controller.downloadTemplate('xlsx');
+    expect(resXlsx.ok).toBe(true);
+    expect(downloads[1]!.filename).toBe('duovocab-template.xlsx');
+    const wb = XLSX.read(downloads[1]!.data, { type: 'array' });
+    expect(wb.SheetNames).toEqual(['EN -> KO']);
+
     await harness.storageRepo.saveSettings({ disableRomanization: true });
     const res3 = await controller.downloadBaseTemplate();
     expect(res3.ok).toBe(true);
-    expect(downloads).toHaveLength(2);
-    const text3 = new TextDecoder('utf-8').decode(downloads[1]!.data.slice(3));
+    expect(downloads).toHaveLength(3);
+    const text3 = new TextDecoder('utf-8').decode(downloads[2]!.data.slice(3));
     expect(text3.startsWith('Word,Translation,Tags\r\n')).toBe(true);
   });
 
@@ -672,8 +808,23 @@ describe('SpreadsheetView DOM', () => {
     expect(sanitizeBtn.classList.contains('btn-primary')).toBe(true);
     expect(fillRomBtn).not.toBeNull();
     expect(fillRomBtn.classList.contains('btn-secondary')).toBe(true);
+    const openSheetBtn = container.querySelector('#btn-open-sheet') as HTMLButtonElement;
+    expect(openSheetBtn).not.toBeNull();
+    expect(openSheetBtn.classList.contains('btn-secondary')).toBe(true);
+    expect(openSheetBtn.textContent).toBe('Open');
     expect(sanitizeBtn.parentElement?.classList.contains('spreadsheet-actions-row')).toBe(true);
     expect(fillRomBtn.parentElement).toBe(sanitizeBtn.parentElement);
+    expect(openSheetBtn.parentElement).toBe(sanitizeBtn.parentElement);
+    expect(sanitizeBtn.parentElement?.lastElementChild).toBe(openSheetBtn);
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    openSheetBtn.click();
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://docs.google.com/spreadsheets/d/sheet-123',
+      '_blank',
+      'noopener,noreferrer',
+    );
+    openSpy.mockRestore();
 
     expect(importInput).not.toBeNull();
     expect(importInput.accept).toBe('.csv,.tsv,.xlsx,.xls');
@@ -689,13 +840,48 @@ describe('SpreadsheetView DOM', () => {
     const fileExts = filePickerRow.querySelector('.file-picker-exts') as HTMLElement;
     expect(fileExts.textContent).toBe('.csv, .tsv, .xlsx, .xls');
     const importSection = container.querySelector('section[data-accordion-id="spreadsheet.import"]')!;
-    expect(importSection.querySelector('p')).toBeNull();
+    const importNoticeInSection = importSection.querySelector('p.import-notice') as HTMLElement;
+    expect(importNoticeInSection).not.toBeNull();
+    expect(importNoticeInSection.textContent).toBe(
+      'Named Excel sheets (e.g. EN → KO) override language selections.',
+    );
 
+    // Bulk tagging Range Type label, Start empty default + placeholder, and conditional note
+    const kindSelect = bulkForm.querySelector('#bulk-tag-kind') as HTMLSelectElement;
+    const bulkStartInit = bulkForm.querySelector('#bulk-tag-start') as HTMLInputElement;
+    const bulkIndexNote = bulkForm.querySelector('#bulk-tag-index-note') as HTMLElement;
+    expect(kindSelect.options[0]?.textContent).toBe('Index (row)');
+    expect(bulkStartInit.value).toBe('');
+    expect(bulkStartInit.placeholder).toBe('Start row (≥ 2)');
+    expect(bulkIndexNote.hidden).toBe(false);
+    expect(bulkIndexNote.textContent).toBe('Starts at row 2 (row 1 contains column headers).');
+
+    kindSelect.value = 'word';
+    kindSelect.dispatchEvent(new Event('change'));
+    expect(bulkIndexNote.hidden).toBe(true);
+    expect(bulkStartInit.placeholder).toBe('Start');
+
+    kindSelect.value = 'index';
+    kindSelect.dispatchEvent(new Event('change'));
+    expect(bulkIndexNote.hidden).toBe(false);
+    expect(bulkStartInit.value).toBe('');
+    expect(bulkStartInit.placeholder).toBe('Start row (≥ 2)');
+
+    const downloadTemplateXlsxBtn = container.querySelector(
+      '#btn-download-template-xlsx',
+    ) as HTMLButtonElement;
+    const templateRow = container.querySelector('.template-links-row') as HTMLElement;
+    expect(templateRow).not.toBeNull();
+    expect(templateRow.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Download template: (.csv) (.xlsx)',
+    );
     expect(downloadTemplateBtn).not.toBeNull();
-    expect(downloadTemplateBtn.textContent).toBe('Download template (.csv)');
-    expect(downloadTemplateBtn.classList.contains('inline-action-btn')).toBe(true);
-    expect(downloadTemplateBtn.classList.contains('template-download-link')).toBe(true);
+    expect(downloadTemplateBtn.textContent).toBe('.csv');
+    expect(downloadTemplateBtn.classList.contains('template-link')).toBe(true);
     expect(downloadTemplateBtn.classList.contains('btn-secondary')).toBe(false);
+    expect(downloadTemplateXlsxBtn).not.toBeNull();
+    expect(downloadTemplateXlsxBtn.textContent).toBe('.xlsx');
+    expect(downloadTemplateXlsxBtn.classList.contains('template-link')).toBe(true);
 
     const metaRow = container.querySelector('.spreadsheet-meta-row') as HTMLElement;
     expect(metaRow).not.toBeNull();

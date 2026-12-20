@@ -1,15 +1,22 @@
 import JSZip from 'jszip';
 import initSqlJs, { type SqlJsStatic } from 'sql.js';
 import * as XLSX from 'xlsx';
-import type { VocabEntry } from '../models/vocab';
+import {
+  buildLanguageDeckTitle,
+  formatCoursePairLabel,
+  type VocabEntry,
+} from '../models/vocab';
 import {
   ANKI_CARD_CSS,
   ANKI_MODEL_NAME,
   buildAnkiCardContent,
 } from './anki-card.service';
+import { isNonRomanLanguage } from './romanize.service';
 
 export interface ExportOptions {
   readonly deckTitle?: string;
+  readonly fromLanguage?: string;
+  readonly learningLanguage?: string;
   readonly includeRomanization?: boolean;
   readonly sqlWasmUrl?: string;
 }
@@ -27,8 +34,7 @@ const BASE91_ALPHABET =
 const sqlJsCache = new Map<string, Promise<SqlJsStatic>>();
 
 function resolveDeckTitle(options?: ExportOptions): string {
-  const trimmed = options?.deckTitle?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_DECK_TITLE;
+  return buildLanguageDeckTitle(options?.deckTitle, options?.learningLanguage);
 }
 
 function sanitizeFilename(title: string): string {
@@ -51,6 +57,9 @@ function shouldIncludeRomanization(
   options?: ExportOptions,
 ): boolean {
   if (options?.includeRomanization === false) {
+    return false;
+  }
+  if (options?.learningLanguage && !isNonRomanLanguage(options.learningLanguage)) {
     return false;
   }
   return entries.some((entry) => entry.romanization.trim().length > 0);
@@ -128,7 +137,11 @@ export function buildXlsxExport(
 
   const worksheet = XLSX.utils.aoa_to_sheet(rows);
   const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, sanitizeSheetName(deckTitle));
+  const sheetTitle =
+    options?.fromLanguage && options?.learningLanguage
+      ? formatCoursePairLabel(options.fromLanguage, options.learningLanguage)
+      : deckTitle;
+  XLSX.utils.book_append_sheet(workbook, worksheet, sanitizeSheetName(sheetTitle));
 
   const written = XLSX.write(workbook, {
     type: 'array',
