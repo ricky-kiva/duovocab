@@ -199,4 +199,88 @@ describe('background.controller', () => {
     expect(conn.googleSpreadsheetId).toBe('sheet-99');
     expect(conn.ankiConnectConnected).toBe(true);
   });
+
+  it('blocks Anki connect and strips Anki auto-sync on Firefox Mobile even with stale connection state', async () => {
+    const mobileUa = 'Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0';
+    const storageRepo = createMemoryStorageRepo({
+      duovocab_connections: {
+        googleSheetsConnected: false,
+        ankiConnectConnected: true,
+        ankiConnectUrl: 'http://127.0.0.1:8765',
+      },
+    });
+    const checkConnection = vi.fn(async () => 6);
+    const syncSpy = vi.fn(async () => ({
+      addedCount: 0,
+      updatedCount: 0,
+      unchangedCount: 0,
+      duolingoNewWordsCount: 1,
+      sheetSynced: true,
+      ankiSynced: false,
+      warnings: [],
+    }));
+    const duolingoRepo = {
+      fetchLearnedLexemes: vi.fn(async () => ({
+        ok: true as const,
+        lexemes: [{ word: '물', translation: 'water', fromLanguage: 'en', learningLanguage: 'ko' }],
+      })),
+    } as unknown as DuolingoRepository;
+
+    const deps = {
+      userAgent: mobileUa,
+      storageRepo,
+      duolingoRepo,
+      sheetsRepo: {} as SheetsRepository,
+      ankiRepo: { checkConnection } as unknown as AnkiRepository,
+      syncService: { sync: syncSpy } as unknown as SyncService,
+    };
+
+    const connectRes = (await handleBackgroundRequest(
+      { type: 'DUOVOCAB_CONNECT_ANKI' },
+      deps,
+    )) as BackgroundJobResponse;
+    expect(connectRes.ok).toBe(false);
+    expect(checkConnection).not.toHaveBeenCalled();
+    expect((await storageRepo.getConnectionState()).ankiConnectConnected).toBe(false);
+
+    // Restore stale flag to prove DUOVOCAB_RUN_SYNC independently refuses Anki-only sync
+    await storageRepo.saveConnectionState({ ankiConnectConnected: true });
+    const ankiOnlySync = (await handleBackgroundRequest(
+      {
+        type: 'DUOVOCAB_RUN_SYNC',
+        courseKey: 'en->ko',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+      deps,
+    )) as BackgroundJobResponse;
+    expect(ankiOnlySync.ok).toBe(false);
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    // With Google Sheets connected, sync succeeds with ankiConnectConnected forced to false
+    await storageRepo.saveConnectionState({
+      googleSheetsConnected: true,
+      googleAccessToken: 'tok-mobile',
+      googleSpreadsheetId: 'sheet-mobile',
+      ankiConnectConnected: true,
+    });
+    const sheetsSync = (await handleBackgroundRequest(
+      {
+        type: 'DUOVOCAB_RUN_SYNC',
+        courseKey: 'en->ko',
+        fromLanguage: 'en',
+        learningLanguage: 'ko',
+      },
+      deps,
+    )) as BackgroundJobResponse;
+    expect(sheetsSync.ok).toBe(true);
+    expect(syncSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connections: expect.objectContaining({
+          googleSheetsConnected: true,
+          ankiConnectConnected: false,
+        }),
+      }),
+    );
+  });
 });

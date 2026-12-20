@@ -251,9 +251,6 @@ export class HomeController {
     if (this.state.platform.isIos) {
       return `Could not reach AnkiConnect at ${ankiUrl}. Ensure Anki desktop is running with AnkiConnect (code 2055492159) or export as APKG for AnkiMobile.`;
     }
-    if (this.state.platform.isFirefoxMobile) {
-      return `Could not reach AnkiConnectDroid at ${ankiUrl}. Install AnkiConnectDroid or export as APKG.`;
-    }
     return `Could not reach AnkiConnect at ${ankiUrl}. Make sure Anki is running with add-on 2055492159.`;
   }
 
@@ -461,6 +458,25 @@ export class HomeController {
   }
 
   async checkAnki(): Promise<boolean> {
+    if (this.state.platform.isFirefoxMobile && !this.state.platform.isIos) {
+      const connections = await this.ctx.storageRepo.getConnectionState();
+      const updatedConnections = connections.ankiConnectConnected
+        ? await this.ctx.storageRepo.saveConnectionState({ ankiConnectConnected: false })
+        : connections;
+      if (connections.ankiConnectConnected) {
+        await this.ctx.onConnectionsChanged(updatedConnections);
+      }
+      this.setState({
+        connections: updatedConnections,
+        showAnkiGuide: false,
+        ankiStatusMessage: undefined,
+        error: undefined,
+        loading: false,
+      });
+      this.ctx.onLoadingChange({ loading: false, error: '' });
+      return false;
+    }
+
     this.setLoading(true, 'Checking AnkiConnect...');
     try {
       const connections = await this.ctx.storageRepo.getConnectionState();
@@ -650,11 +666,16 @@ export class HomeController {
       const settings = await this.ctx.storageRepo.getSettings();
       let connections = await this.ctx.storageRepo.getConnectionState();
 
-      if (!connections.googleSheetsConnected && !connections.ankiConnectConnected) {
+      const isFirefoxAndroid =
+        this.state.platform.isFirefoxMobile && !this.state.platform.isIos;
+      const ankiEnabled = !isFirefoxAndroid && connections.ankiConnectConnected;
+      if (!connections.googleSheetsConnected && !ankiEnabled) {
         this.setLoading(
           false,
           undefined,
-          'Connect Google Sheets or AnkiConnect before syncing.',
+          isFirefoxAndroid
+            ? 'Connect Google Sheets before syncing.'
+            : 'Connect Google Sheets or AnkiConnect before syncing.',
         );
         return false;
       }
@@ -703,6 +724,10 @@ export class HomeController {
       }
 
       connections = await this.ensureFreshGoogleConnection(connections);
+      const effectiveConnections =
+        ankiEnabled === connections.ankiConnectConnected
+          ? connections
+          : { ...connections, ankiConnectConnected: false };
       const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
         await this.fetchActiveCourseLexemes(this.state.activeCourse, settings);
 
@@ -711,7 +736,7 @@ export class HomeController {
         learningLanguage,
         duolingoLexemes: lexemes,
         settings,
-        connections,
+        connections: effectiveConnections,
         duolingoCheckSkipped,
         ...(skipReason ? { duolingoSkipReason: skipReason } : {}),
       });

@@ -1,4 +1,8 @@
-import { DEFAULT_GOOGLE_CLIENT_ID, type ConnectionState } from '../models/settings';
+import {
+  DEFAULT_GOOGLE_CLIENT_ID,
+  detectPlatform,
+  type ConnectionState,
+} from '../models/settings';
 import {
   GOOGLE_SESSION_EXPIRED_MESSAGE,
   toFriendlyGoogleAuthError,
@@ -54,6 +58,7 @@ export interface BackgroundHandlerDeps {
   readonly syncService?: SyncService;
   readonly now?: () => number;
   readonly defaultClientId?: string;
+  readonly userAgent?: string;
 }
 
 const GOOGLE_AUTH_ENDPOINT = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -715,6 +720,16 @@ export async function handleBackgroundRequest(
   if (request.type === 'DUOVOCAB_CONNECT_ANKI') {
     return runTrackedBackgroundJob('connect_anki', undefined, storageRepo, nowFn, async () => {
       const connections = await storageRepo.getConnectionState();
+      const platform = detectPlatform(deps.userAgent);
+      if (platform.isFirefoxMobile && !platform.isIos) {
+        if (connections.ankiConnectConnected) {
+          await storageRepo.saveConnectionState({ ankiConnectConnected: false });
+        }
+        return {
+          status: 'failed',
+          error: 'Automatic Anki sync is not available on Firefox Mobile. Export as APKG instead.',
+        };
+      }
       const version = await ankiRepo.checkConnection(connections.ankiConnectUrl);
       if (version !== null) {
         await storageRepo.saveConnectionState({ ankiConnectConnected: true });
@@ -738,13 +753,22 @@ export async function handleBackgroundRequest(
     return runTrackedBackgroundJob('sync', request.courseKey, storageRepo, nowFn, async () => {
       const settings = await storageRepo.getSettings();
       let connections = await storageRepo.getConnectionState();
-      if (!connections.googleSheetsConnected && !connections.ankiConnectConnected) {
+      const platform = detectPlatform(deps.userAgent);
+      const isFirefoxAndroid = platform.isFirefoxMobile && !platform.isIos;
+      const ankiEnabled = !isFirefoxAndroid && connections.ankiConnectConnected;
+      if (!connections.googleSheetsConnected && !ankiEnabled) {
         return {
           status: 'failed',
-          error: 'Connect Google Sheets or AnkiConnect before syncing.',
+          error: isFirefoxAndroid
+            ? 'Connect Google Sheets before syncing.'
+            : 'Connect Google Sheets or AnkiConnect before syncing.',
         };
       }
       connections = await ensureFreshGoogleConnectionInBackground(connections, storageRepo, deps);
+      const effectiveConnections =
+        ankiEnabled === connections.ankiConnectConnected
+          ? connections
+          : { ...connections, ankiConnectConnected: false };
       const fromLanguage = request.fromLanguage ?? settings.selectedFromLanguage;
       const learningLanguage = request.learningLanguage ?? settings.selectedLearningLanguage ?? '';
       const { lexemes, duolingoCheckSkipped, skipReason, warning: fetchWarning } =
@@ -757,7 +781,7 @@ export async function handleBackgroundRequest(
         learningLanguage,
         duolingoLexemes: lexemes,
         settings,
-        connections,
+        connections: effectiveConnections,
         duolingoCheckSkipped,
         ...(skipReason ? { duolingoSkipReason: skipReason } : {}),
       });

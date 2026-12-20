@@ -12,6 +12,7 @@ import {
   type VocabEntry,
 } from '../../models/vocab';
 import type { RangeKind } from '../../services/spreadsheet.service';
+import { createCourseFlagSvg } from '../components/flags';
 
 export interface SpreadsheetViewDeps extends SpreadsheetControllerDeps {
   readonly controller?: SpreadsheetController;
@@ -159,6 +160,11 @@ function createLanguageCombobox(
   const control = doc.createElement('div');
   control.className = 'combobox-control';
 
+  const selectedFlag = doc.createElement('span');
+  selectedFlag.className = 'combobox-selected-flag';
+  selectedFlag.setAttribute('aria-hidden', 'true');
+  selectedFlag.hidden = true;
+
   const input = doc.createElement('input');
   input.id = `${config.idPrefix}-input`;
   input.type = 'text';
@@ -177,6 +183,7 @@ function createLanguageCombobox(
   toggleBtn.setAttribute('aria-label', `Toggle ${config.label} list`);
   toggleBtn.textContent = '▾';
 
+  control.appendChild(selectedFlag);
   control.appendChild(input);
   control.appendChild(toggleBtn);
 
@@ -195,7 +202,20 @@ function createLanguageCombobox(
   let activeIndex = -1;
   let filtered: readonly LanguageOption[] = LANGUAGE_OPTIONS;
 
+  const renderSelectedFlag = (): void => {
+    if (selectedCode) {
+      selectedFlag.replaceChildren(createCourseFlagSvg(doc, selectedCode));
+      selectedFlag.hidden = false;
+      input.classList.add('has-flag');
+    } else {
+      selectedFlag.replaceChildren();
+      selectedFlag.hidden = true;
+      input.classList.remove('has-flag');
+    }
+  };
+
   input.value = formatLanguageDisplay(selectedCode);
+  renderSelectedFlag();
 
   const setActiveDescendant = (): void => {
     if (isOpen && activeIndex >= 0 && activeIndex < filtered.length) {
@@ -218,7 +238,7 @@ function createLanguageCombobox(
       filtered.forEach((opt, idx) => {
         const li = doc.createElement('li');
         li.id = `${config.idPrefix}-opt-${idx}`;
-        li.className = 'combobox-option';
+        li.className = 'combobox-option combobox-option--with-flag';
         li.setAttribute('role', 'option');
         li.dataset.code = opt.code;
         const isSelected = opt.code === selectedCode;
@@ -226,7 +246,9 @@ function createLanguageCombobox(
         li.classList.toggle('is-selected', isSelected);
         li.classList.toggle('is-active', isActive);
         li.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-        li.textContent = `${opt.name} (${opt.code.toUpperCase()})`;
+        const labelSpan = doc.createElement('span');
+        labelSpan.textContent = `${opt.name} (${opt.code.toUpperCase()})`;
+        li.replaceChildren(createCourseFlagSvg(doc, opt.code), labelSpan);
         frag.appendChild(li);
       });
     }
@@ -272,6 +294,7 @@ function createLanguageCombobox(
   const selectOption = (opt: LanguageOption): void => {
     selectedCode = opt.code;
     input.value = formatLanguageDisplay(opt.code);
+    renderSelectedFlag();
     closeList(false);
     config.onChange(opt.code);
   };
@@ -371,6 +394,7 @@ function createLanguageCombobox(
     getValue: () => selectedCode,
     setValue: (code: string) => {
       selectedCode = code.trim().toLowerCase();
+      renderSelectedFlag();
       if (!isOpen) {
         input.value = formatLanguageDisplay(selectedCode);
       }

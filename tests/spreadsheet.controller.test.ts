@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import * as XLSX from 'xlsx';
 import {
@@ -845,6 +847,37 @@ describe('SpreadsheetView DOM', () => {
     expect(importNoticeInSection.textContent).toBe(
       'Named Excel sheets (e.g. EN → KO) override language selections.',
     );
+
+    // Import language comboboxes display matching inline SVG flags for selected values & options
+    const sourceFlag = importSection.querySelector(
+      '#import-source-language-input',
+    )?.parentElement?.querySelector('.combobox-selected-flag svg') as SVGSVGElement | null;
+    const targetInput = importSection.querySelector(
+      '#import-target-language-input',
+    ) as HTMLInputElement;
+    const targetFlag = targetInput.parentElement?.querySelector(
+      '.combobox-selected-flag svg',
+    ) as SVGSVGElement | null;
+    expect(sourceFlag?.dataset.flagCode).toBe('en');
+    expect(targetFlag?.dataset.flagCode).toBe('ko');
+    expect(targetInput.classList.contains('has-flag')).toBe(true);
+    targetInput.focus();
+    const targetOptionFlag = importSection.querySelector(
+      '#import-target-language-listbox li[data-code="ko"] svg',
+    ) as SVGSVGElement | null;
+    expect(targetOptionFlag?.dataset.flagCode).toBe('ko');
+
+    // Regression guard: import combobox .has-flag padding-left must override the shorthand padding rule
+    const stylesCss = readFileSync(resolve(process.cwd(), 'src/ui/styles.css'), 'utf8');
+    const styleEl = document.createElement('style');
+    styleEl.textContent = stylesCss;
+    document.head.appendChild(styleEl);
+    try {
+      const paddingLeftPx = Number.parseFloat(getComputedStyle(targetInput).paddingLeft);
+      expect(paddingLeftPx).toBeGreaterThanOrEqual(36);
+    } finally {
+      styleEl.remove();
+    }
 
     // Bulk tagging Range Type label, Start empty default + placeholder, and conditional note
     const kindSelect = bulkForm.querySelector('#bulk-tag-kind') as HTMLSelectElement;
