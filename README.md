@@ -32,20 +32,13 @@ Browser extension to export your learned Duolingo words to Anki, Google Sheets, 
 
 ## Screenshots
 
-### Home Tab
-![Home Tab](docs/assets/screenshots/home-tab.jpg)
+| Home Tab | Sheets Tab | Settings Tab |
+| :---: | :---: | :---: |
+| ![Home Tab](docs/assets/screenshots/home-tab.jpg) | ![Sheets Tab](docs/assets/screenshots/sheets-tab.jpg) | ![Settings Tab](docs/assets/screenshots/settings-tab.jpg) |
 
-### Sheets Tab
-![Sheets Tab](docs/assets/screenshots/sheets-tab.jpg)
-
-### Settings Tab
-![Settings Tab](docs/assets/screenshots/settings-tab.jpg)
-
-### Google Sheet Entries Preview
-![Google Sheet Entries Preview](docs/assets/screenshots/google-sheet-preview.jpg)
-
-### Anki Deck Entries Preview
-![Anki Deck Entries Preview](docs/assets/screenshots/anki-deck-preview.jpg)
+| Google Sheet Entries Preview | Anki Deck Entries Preview |
+| :---: | :---: |
+| ![Google Sheet Entries Preview](docs/assets/screenshots/google-sheet-preview.jpg) | ![Anki Deck Entries Preview](docs/assets/screenshots/anki-deck-preview.jpg) |
 
 ## Supported Platforms
 
