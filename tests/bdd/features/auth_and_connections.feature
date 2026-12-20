@@ -35,6 +35,6 @@ Feature: Extension boot, Duolingo session, and service connections
     When the user checks Anki connectivity on Desktop
     Then the setup guide shows AnkiConnect code "2055492159"
     When the user checks Anki connectivity on Firefox Android
-    Then the setup guide mentions AnkiConnectDroid and APKG export
+    Then AnkiConnectDroid and automatic Anki sync are disabled on Firefox Android
     When the user checks Anki connectivity on iOS
     Then AnkiConnectDroid is not required for mobile import

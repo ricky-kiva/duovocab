@@ -235,7 +235,7 @@ describeFeature(feature, ({ Scenario }) => {
 
   Scenario('Anki setup guide adapts cleanly to desktop, Firefox Android, and iOS', ({ Given, When, Then }) => {
     let desktopGuide = '';
-    let androidGuide = '';
+    let androidGuideHidden = false;
     let iosState = false;
 
     const runCheckForUa = async (userAgent: string) => {
@@ -272,12 +272,12 @@ describeFeature(feature, ({ Scenario }) => {
     });
 
     When('the user checks Anki connectivity on Firefox Android', async () => {
-      androidGuide = (await runCheckForUa('Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0')).ankiStatusMessage ?? '';
+      const st = await runCheckForUa('Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0');
+      androidGuideHidden = !st.showAnkiGuide && !st.ankiStatusMessage && !st.connections.ankiConnectConnected;
     });
 
-    Then('the setup guide mentions AnkiConnectDroid and APKG export', () => {
-      expect(androidGuide).toContain('AnkiConnectDroid');
-      expect(androidGuide).toContain('APKG');
+    Then('AnkiConnectDroid and automatic Anki sync are disabled on Firefox Android', () => {
+      expect(androidGuideHidden).toBe(true);
     });
 
     When('the user checks Anki connectivity on iOS', async () => {
