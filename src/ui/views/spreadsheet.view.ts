@@ -409,6 +409,8 @@ export class SpreadsheetView implements TabView {
 
   private sanitizeBtn: HTMLButtonElement | null = null;
   private fillRomBtn: HTMLButtonElement | null = null;
+  private openSheetBtn: HTMLButtonElement | null = null;
+  private bulkIndexNoteEl: HTMLElement | null = null;
   private importInput: HTMLInputElement | null = null;
   private sourceLangCombo: LanguageComboboxHandle | null = null;
   private targetLangCombo: LanguageComboboxHandle | null = null;
@@ -487,8 +489,17 @@ export class SpreadsheetView implements TabView {
     fillRomBtn.className = 'btn-secondary';
     fillRomBtn.textContent = 'Fill Romanization';
 
+    const openSheetBtn = doc.createElement('button');
+    openSheetBtn.id = 'btn-open-sheet';
+    openSheetBtn.type = 'button';
+    openSheetBtn.className = 'btn-secondary';
+    openSheetBtn.textContent = 'Open';
+    openSheetBtn.setAttribute('aria-label', 'Open Google Sheet');
+    openSheetBtn.title = 'Open Google Sheet';
+
     toolbar.appendChild(sanitizeBtn);
     toolbar.appendChild(fillRomBtn);
+    toolbar.appendChild(openSheetBtn);
     actionsAccordion.panel.appendChild(toolbar);
 
     // 2. Import accordion
@@ -573,15 +584,16 @@ export class SpreadsheetView implements TabView {
     templateRow.appendChild(downloadTemplateXlsxBtn);
     templateRow.appendChild(closeParenXlsx);
 
-    importAccordion.panel.appendChild(importLangRow);
-    importAccordion.panel.appendChild(filePickerRow);
-    importAccordion.panel.appendChild(templateRow);
-
-    // Subtle unobtrusive notice directly below the Import section
+    // Subtle unobtrusive notice inside the Import section
     const importNotice = doc.createElement('p');
     importNotice.className = 'caption-text import-notice';
     importNotice.textContent =
-      'Language selections are ignored for Excel workbooks with named course sheets (e.g. EN -> KO).';
+      'Named Excel sheets (e.g. EN → KO) override language selections.';
+
+    importAccordion.panel.appendChild(importLangRow);
+    importAccordion.panel.appendChild(filePickerRow);
+    importAccordion.panel.appendChild(templateRow);
+    importAccordion.panel.appendChild(importNotice);
 
     // 3. Bulk Tagging accordion
     const bulkAccordion = createAccordionSection(doc, {
@@ -603,7 +615,7 @@ export class SpreadsheetView implements TabView {
     kindSelect.id = 'bulk-tag-kind';
     kindSelect.className = 'select-input';
     const rangeOptions: ReadonlyArray<{ readonly value: RangeKind; readonly label: string }> = [
-      { value: 'index', label: 'Index (row 2+)' },
+      { value: 'index', label: 'Index (row)' },
       { value: 'word', label: 'Word' },
       { value: 'translation', label: 'Translation' },
     ];
@@ -632,8 +644,8 @@ export class SpreadsheetView implements TabView {
     startInput.id = 'bulk-tag-start';
     startInput.type = 'text';
     startInput.className = 'text-input';
-    startInput.value = '2';
-    startInput.placeholder = '2';
+    startInput.value = '';
+    startInput.placeholder = 'Start row (≥ 2)';
     startLabel.appendChild(startInput);
 
     const endLabel = doc.createElement('label');
@@ -664,11 +676,17 @@ export class SpreadsheetView implements TabView {
     bulkActions.appendChild(bulkSubmitBtn);
     bulkActions.appendChild(bulkRemoveBtn);
 
+    const bulkIndexNote = doc.createElement('p');
+    bulkIndexNote.id = 'bulk-tag-index-note';
+    bulkIndexNote.className = 'caption-text full-span bulk-tag-note';
+    bulkIndexNote.textContent = 'Starts at row 2 (row 1 contains column headers).';
+
     bulkForm.appendChild(kindLabel);
     bulkForm.appendChild(tagsLabel);
     bulkForm.appendChild(startLabel);
     bulkForm.appendChild(endLabel);
     bulkForm.appendChild(bulkActions);
+    bulkForm.appendChild(bulkIndexNote);
 
     bulkAccordion.panel.appendChild(bulkForm);
 
@@ -729,7 +747,6 @@ export class SpreadsheetView implements TabView {
 
     root.appendChild(actionsAccordion.handle.section);
     root.appendChild(importAccordion.handle.section);
-    root.appendChild(importNotice);
     root.appendChild(bulkAccordion.handle.section);
     root.appendChild(bannerEl);
     root.appendChild(entriesAccordion.handle.section);
@@ -737,6 +754,8 @@ export class SpreadsheetView implements TabView {
     this.rootEl = root;
     this.sanitizeBtn = sanitizeBtn;
     this.fillRomBtn = fillRomBtn;
+    this.openSheetBtn = openSheetBtn;
+    this.bulkIndexNoteEl = bulkIndexNote;
     this.importInput = importInput;
     this.sourceLangCombo = sourceLangCombo;
     this.targetLangCombo = targetLangCombo;
@@ -762,6 +781,13 @@ export class SpreadsheetView implements TabView {
     const onFillRomClick = (): void => {
       void this.controller.fillRomanization();
     };
+    const onOpenSheetClick = (): void => {
+      const url = this.controller.getState().spreadsheetUrl;
+      if (isSafeHttpsUrl(url)) {
+        const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null);
+        win?.open(url, '_blank', 'noopener,noreferrer');
+      }
+    };
     const onDownloadCsvClick = (): void => {
       void this.controller.downloadTemplate('csv');
     };
@@ -781,20 +807,10 @@ export class SpreadsheetView implements TabView {
     };
     const onKindChange = (): void => {
       const kind = (kindSelect.value as RangeKind) || 'index';
-      if (kind === 'index') {
-        startInput.placeholder = '2';
-        endInput.placeholder = 'End row (≥ 2)';
-        const parsedStart = Number(startInput.value.trim());
-        if (!startInput.value.trim() || !Number.isInteger(parsedStart) || parsedStart < 2) {
-          startInput.value = '2';
-        }
-      } else {
-        startInput.placeholder = 'Start';
-        endInput.placeholder = 'End';
-        if (startInput.value.trim() === '2') {
-          startInput.value = '';
-        }
-      }
+      const isIndex = kind === 'index';
+      startInput.placeholder = isIndex ? 'Start row (≥ 2)' : 'Start';
+      endInput.placeholder = isIndex ? 'End row (≥ 2)' : 'End';
+      setElementVisible(bulkIndexNote, isIndex);
     };
     const onBulkSubmit = (event: Event): void => {
       event.preventDefault();
@@ -869,6 +885,7 @@ export class SpreadsheetView implements TabView {
 
     sanitizeBtn.addEventListener('click', onSanitizeClick);
     fillRomBtn.addEventListener('click', onFillRomClick);
+    openSheetBtn.addEventListener('click', onOpenSheetClick);
     downloadTemplateCsvBtn.addEventListener('click', onDownloadCsvClick);
     downloadTemplateXlsxBtn.addEventListener('click', onDownloadXlsxClick);
     importInput.addEventListener('change', onImportChange);
@@ -883,6 +900,7 @@ export class SpreadsheetView implements TabView {
       targetLangCombo.cleanup,
       () => sanitizeBtn.removeEventListener('click', onSanitizeClick),
       () => fillRomBtn.removeEventListener('click', onFillRomClick),
+      () => openSheetBtn.removeEventListener('click', onOpenSheetClick),
       () => downloadTemplateCsvBtn.removeEventListener('click', onDownloadCsvClick),
       () => downloadTemplateXlsxBtn.removeEventListener('click', onDownloadXlsxClick),
       () => importInput.removeEventListener('change', onImportChange),
@@ -937,6 +955,8 @@ export class SpreadsheetView implements TabView {
     this.container = null;
     this.sanitizeBtn = null;
     this.fillRomBtn = null;
+    this.openSheetBtn = null;
+    this.bulkIndexNoteEl = null;
     this.importInput = null;
     this.sourceLangCombo = null;
     this.targetLangCombo = null;
@@ -975,6 +995,12 @@ export class SpreadsheetView implements TabView {
     if (this.fillRomBtn) {
       setElementVisible(this.fillRomBtn, state.isNonRomanCourse);
       this.fillRomBtn.disabled = busy || state.disableRomanization || !state.isNonRomanCourse;
+    }
+    if (this.openSheetBtn) {
+      this.openSheetBtn.disabled = !isSafeHttpsUrl(state.spreadsheetUrl);
+    }
+    if (this.bulkIndexNoteEl && this.bulkKindSelect) {
+      setElementVisible(this.bulkIndexNoteEl, (this.bulkKindSelect.value || 'index') === 'index');
     }
     if (this.importInput) {
       this.importInput.disabled = busy;

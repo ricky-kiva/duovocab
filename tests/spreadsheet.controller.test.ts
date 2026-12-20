@@ -808,8 +808,23 @@ describe('SpreadsheetView DOM', () => {
     expect(sanitizeBtn.classList.contains('btn-primary')).toBe(true);
     expect(fillRomBtn).not.toBeNull();
     expect(fillRomBtn.classList.contains('btn-secondary')).toBe(true);
+    const openSheetBtn = container.querySelector('#btn-open-sheet') as HTMLButtonElement;
+    expect(openSheetBtn).not.toBeNull();
+    expect(openSheetBtn.classList.contains('btn-secondary')).toBe(true);
+    expect(openSheetBtn.textContent).toBe('Open');
     expect(sanitizeBtn.parentElement?.classList.contains('spreadsheet-actions-row')).toBe(true);
     expect(fillRomBtn.parentElement).toBe(sanitizeBtn.parentElement);
+    expect(openSheetBtn.parentElement).toBe(sanitizeBtn.parentElement);
+    expect(sanitizeBtn.parentElement?.lastElementChild).toBe(openSheetBtn);
+
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    openSheetBtn.click();
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://docs.google.com/spreadsheets/d/sheet-123',
+      '_blank',
+      'noopener,noreferrer',
+    );
+    openSpy.mockRestore();
 
     expect(importInput).not.toBeNull();
     expect(importInput.accept).toBe('.csv,.tsv,.xlsx,.xls');
@@ -825,7 +840,32 @@ describe('SpreadsheetView DOM', () => {
     const fileExts = filePickerRow.querySelector('.file-picker-exts') as HTMLElement;
     expect(fileExts.textContent).toBe('.csv, .tsv, .xlsx, .xls');
     const importSection = container.querySelector('section[data-accordion-id="spreadsheet.import"]')!;
-    expect(importSection.querySelector('p')).toBeNull();
+    const importNoticeInSection = importSection.querySelector('p.import-notice') as HTMLElement;
+    expect(importNoticeInSection).not.toBeNull();
+    expect(importNoticeInSection.textContent).toBe(
+      'Named Excel sheets (e.g. EN → KO) override language selections.',
+    );
+
+    // Bulk tagging Range Type label, Start empty default + placeholder, and conditional note
+    const kindSelect = bulkForm.querySelector('#bulk-tag-kind') as HTMLSelectElement;
+    const bulkStartInit = bulkForm.querySelector('#bulk-tag-start') as HTMLInputElement;
+    const bulkIndexNote = bulkForm.querySelector('#bulk-tag-index-note') as HTMLElement;
+    expect(kindSelect.options[0]?.textContent).toBe('Index (row)');
+    expect(bulkStartInit.value).toBe('');
+    expect(bulkStartInit.placeholder).toBe('Start row (≥ 2)');
+    expect(bulkIndexNote.hidden).toBe(false);
+    expect(bulkIndexNote.textContent).toBe('Starts at row 2 (row 1 contains column headers).');
+
+    kindSelect.value = 'word';
+    kindSelect.dispatchEvent(new Event('change'));
+    expect(bulkIndexNote.hidden).toBe(true);
+    expect(bulkStartInit.placeholder).toBe('Start');
+
+    kindSelect.value = 'index';
+    kindSelect.dispatchEvent(new Event('change'));
+    expect(bulkIndexNote.hidden).toBe(false);
+    expect(bulkStartInit.value).toBe('');
+    expect(bulkStartInit.placeholder).toBe('Start row (≥ 2)');
 
     const downloadTemplateXlsxBtn = container.querySelector(
       '#btn-download-template-xlsx',
