@@ -483,12 +483,14 @@ describe('background.controller', () => {
       removeOnRemovedListener: (fn) => removedListeners.delete(fn),
     };
 
+    const onOAuthTabOpened = vi.fn();
     const flowPromise = handleBackgroundRequest(
       { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
-      { tabsOAuthApi: tabsApi, senderTabId: 12, now: () => 3_000_000 },
+      { tabsOAuthApi: tabsApi, senderTabId: 12, onOAuthTabOpened, now: () => 3_000_000 },
     ) as Promise<BackgroundGoogleAuthResponse>;
 
     await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(12));
+    expect(onOAuthTabOpened).toHaveBeenCalledTimes(1);
     expect(remove).not.toHaveBeenCalledWith(77);
 
     const state = new URL(authUrlStr).searchParams.get('state') ?? '';
