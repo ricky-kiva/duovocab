@@ -57,6 +57,7 @@ export interface HomeState {
   readonly accordionStates: Readonly<Record<string, boolean>>;
   readonly platform: PlatformInfo;
   readonly showAnkiGuide: boolean;
+  readonly googleOAuthTabOpened: boolean;
   readonly ankiStatusMessage?: string;
   readonly syncStatusMessage?: string;
   readonly warnings: readonly string[];
@@ -193,6 +194,7 @@ export class HomeController {
       accordionStates: {},
       platform,
       showAnkiGuide: false,
+      googleOAuthTabOpened: false,
       warnings: [],
       loading: false,
     };
@@ -372,10 +374,15 @@ export class HomeController {
     return course;
   }
 
+  markGoogleOAuthTabOpened(): void {
+    this.setState({ googleOAuthTabOpened: true });
+  }
+
   async connectGoogle(): Promise<boolean> {
     const settings = await this.ctx.storageRepo.getSettings();
     const clientId = DEFAULT_GOOGLE_CLIENT_ID;
 
+    this.setState({ googleOAuthTabOpened: false });
     this.setLoading(true, 'Connecting Google Sheets...');
     try {
       const courseKey = resolveCourseKey(this.state.activeCourse, settings) ?? 'default';
@@ -388,7 +395,7 @@ export class HomeController {
         });
         const updatedConnections = await this.ctx.storageRepo.getConnectionState();
         if (!jobRes.ok) {
-          this.setState({ settings, connections: updatedConnections });
+          this.setState({ settings, connections: updatedConnections, googleOAuthTabOpened: false });
           await this.ctx.onConnectionsChanged(updatedConnections);
           this.setLoading(
             false,
@@ -400,6 +407,7 @@ export class HomeController {
         this.setState({
           settings,
           connections: updatedConnections,
+          googleOAuthTabOpened: false,
           error: undefined,
         });
         await this.ctx.onConnectionsChanged(updatedConnections);
@@ -443,12 +451,14 @@ export class HomeController {
       this.setState({
         settings,
         connections: updatedConnections,
+        googleOAuthTabOpened: false,
         error: undefined,
       });
       await this.ctx.onConnectionsChanged(updatedConnections);
       this.setLoading(false, undefined, '');
       return true;
     } catch (err) {
+      this.setState({ googleOAuthTabOpened: false });
       const msg = toFriendlyGoogleAuthError(
         formatErrorMessage(err, 'Failed to connect Google Sheets.'),
       );

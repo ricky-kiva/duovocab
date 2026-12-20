@@ -1,3 +1,4 @@
+import { GOOGLE_OAUTH_TAB_OPENED_MESSAGE_TYPE } from '../../models/sync';
 import type { DuolingoCourse, ExportFormat } from '../../models/vocab';
 import {
   HomeController,
@@ -7,12 +8,26 @@ import {
 import type { ControllerContext, TabView } from '../../controllers/types';
 import { createCourseFlagSvg } from '../components/flags';
 
+export const GOOGLE_OAUTH_CLOSE_NOTICE_TEXT =
+  'Close this page and login in the already-open Google sign-in tab.';
+
+interface RuntimeOnMessageEventLike {
+  readonly addListener?: (listener: (message: unknown) => void) => void;
+  readonly removeListener?: (listener: (message: unknown) => void) => void;
+}
+
+interface RuntimeOnMessageGlobalShape {
+  readonly browser?: { readonly runtime?: { readonly onMessage?: RuntimeOnMessageEventLike } };
+  readonly chrome?: { readonly runtime?: { readonly onMessage?: RuntimeOnMessageEventLike } };
+}
+
 export interface HomeView extends TabView {
   readonly controller: HomeController;
 }
 
 export interface HomeViewOptions extends HomeControllerOptions {
   readonly controller?: HomeController;
+  readonly closeWindow?: () => void;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -226,6 +241,7 @@ export function createHomeView(
   // Other stable section & control references
   let loggedOutBannerEl: HTMLElement | null = null;
   let connectionButtonsRowEl: HTMLElement | null = null;
+  let googleOAuthCloseNoticeEl: HTMLElement | null = null;
   let spreadsheetTagsNoticeEl: HTMLElement | null = null;
   let ankiStepsListEl: HTMLOListElement | null = null;
   let ankiIosNoteEl: HTMLElement | null = null;
@@ -444,6 +460,10 @@ export function createHomeView(
       connectionButtonsRowEl.replaceChildren(...buttons);
     }
 
+    setElementVisible(
+      googleOAuthCloseNoticeEl,
+      showConnections && !googleConnected && state.googleOAuthTabOpened,
+    );
     setElementVisible(spreadsheetTagsNoticeEl, showConnections && !googleConnected);
 
     // 3. Anki Setup Guide Accordion (shown ONLY after failed click while disconnected; removed on Firefox Android)
@@ -781,13 +801,59 @@ export function createHomeView(
       const connBtnRow = doc.createElement('div');
       connBtnRow.className = 'connection-buttons';
 
+      const oauthCloseNotice = doc.createElement('p');
+      oauthCloseNotice.id = 'google-oauth-close-notice';
+      oauthCloseNotice.className = 'hint-text is-hidden';
+      oauthCloseNotice.setAttribute('role', 'status');
+      oauthCloseNotice.textContent = GOOGLE_OAUTH_CLOSE_NOTICE_TEXT;
+      oauthCloseNotice.hidden = true;
+
       const tagsNotice = doc.createElement('div');
       tagsNotice.id = 'spreadsheet-tags-notice';
       tagsNotice.className = 'banner banner-info';
       tagsNotice.textContent = 'Link Google Sheets to assign custom Anki tags';
 
       connAcc.panel.appendChild(connBtnRow);
+      connAcc.panel.appendChild(oauthCloseNotice);
       connAcc.panel.appendChild(tagsNotice);
+
+      // Listen for background notification that Firefox Mobile opened the Google OAuth tab
+      const g = globalThis as unknown as RuntimeOnMessageGlobalShape;
+      const onMessageEvent = g.browser?.runtime?.onMessage ?? g.chrome?.runtime?.onMessage;
+      const closeWindowFn =
+        options.closeWindow ??
+        (() => {
+          try {
+            doc.defaultView?.close();
+          } catch {
+            // Non-fatal; fallback notice remains visible below Google Sheets button
+          }
+        });
+      if (
+        onMessageEvent &&
+        typeof onMessageEvent.addListener === 'function' &&
+        typeof onMessageEvent.removeListener === 'function'
+      ) {
+        const onRuntimeMessage = (message: unknown): void => {
+          if (
+            typeof message !== 'object' ||
+            message === null ||
+            (message as { readonly type?: unknown }).type !== GOOGLE_OAUTH_TAB_OPENED_MESSAGE_TYPE
+          ) {
+            return;
+          }
+          const platform = controller.getPlatformInfo();
+          if (!platform.isFirefoxMobile || platform.isIos) {
+            return;
+          }
+          controller.markGoogleOAuthTabOpened();
+          closeWindowFn();
+        };
+        onMessageEvent.addListener(onRuntimeMessage);
+        cleanupListeners.push(() => {
+          onMessageEvent.removeListener?.(onRuntimeMessage);
+        });
+      }
 
       // 3. Anki Setup Guide Accordion
       const guideAcc = createAccordionSection(
@@ -916,6 +982,7 @@ export function createHomeView(
       comboboxListboxEl = comboboxListbox;
       loggedOutBannerEl = loggedOutBanner;
       connectionButtonsRowEl = connBtnRow;
+      googleOAuthCloseNoticeEl = oauthCloseNotice;
       spreadsheetTagsNoticeEl = tagsNotice;
       ankiStepsListEl = ankiStepsList;
       ankiIosNoteEl = ankiIosNote;
@@ -964,6 +1031,7 @@ export function createHomeView(
       comboActiveIndex = -1;
       loggedOutBannerEl = null;
       connectionButtonsRowEl = null;
+      googleOAuthCloseNoticeEl = null;
       spreadsheetTagsNoticeEl = null;
       ankiStepsListEl = null;
       ankiIosNoteEl = null;

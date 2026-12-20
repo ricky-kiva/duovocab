@@ -11,6 +11,7 @@ import {
 } from '../src/models/sync';
 import {
   FIREFOX_OAUTH_REDIRECT_URI,
+  extractExtensionSenderTabId,
   handleBackgroundRequest,
   type TabsOAuthApiLike,
   type TabsOAuthChangeInfo,
@@ -440,5 +441,88 @@ describe('background.controller', () => {
     expect(timeoutTabs.remove).toHaveBeenCalledWith(77);
     expect(timeoutTabs.updatedListeners.size).toBe(0);
     expect(timeoutTabs.removedListeners.size).toBe(0);
+  });
+
+  it('closes the extension sender tab right after opening the Google OAuth tab (and skips non-extension senders)', async () => {
+    expect(
+      extractExtensionSenderTabId({
+        tab: { id: 12, url: 'moz-extension://abc-123/popup.html' },
+        url: 'moz-extension://abc-123/popup.html',
+      }),
+    ).toBe(12);
+    expect(
+      extractExtensionSenderTabId({
+        tab: { id: 15, url: 'chrome-extension://xyz/popup.html' },
+      }),
+    ).toBe(15);
+    expect(
+      extractExtensionSenderTabId({
+        tab: { id: 99, url: 'https://www.duolingo.com/learn' },
+        url: 'https://www.duolingo.com/learn',
+      }),
+    ).toBeUndefined();
+    expect(extractExtensionSenderTabId({ tab: {} })).toBeUndefined();
+    expect(extractExtensionSenderTabId(undefined)).toBeUndefined();
+
+    // Closes sender tab (12) immediately after opening auth tab (77), then closes 77 on redirect
+    const updatedListeners = new Set<
+      (tabId: number, changeInfo: TabsOAuthChangeInfo, tab: TabsOAuthTab) => void
+    >();
+    const removedListeners = new Set<(tabId: number) => void>();
+    let authUrlStr = '';
+    const remove = vi.fn(async () => undefined);
+    const tabsApi: TabsOAuthApiLike = {
+      create: vi.fn(async (props: { url: string; active?: boolean }) => {
+        authUrlStr = props.url;
+        return { id: 77, url: props.url };
+      }),
+      remove,
+      addOnUpdatedListener: (fn) => updatedListeners.add(fn),
+      removeOnUpdatedListener: (fn) => updatedListeners.delete(fn),
+      addOnRemovedListener: (fn) => removedListeners.add(fn),
+      removeOnRemovedListener: (fn) => removedListeners.delete(fn),
+    };
+
+    const onOAuthTabOpened = vi.fn();
+    const flowPromise = handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: tabsApi, senderTabId: 12, onOAuthTabOpened, now: () => 3_000_000 },
+    ) as Promise<BackgroundGoogleAuthResponse>;
+
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith(12));
+    expect(onOAuthTabOpened).toHaveBeenCalledTimes(1);
+    expect(remove).not.toHaveBeenCalledWith(77);
+
+    const state = new URL(authUrlStr).searchParams.get('state') ?? '';
+    const redirectUrl = `${FIREFOX_OAUTH_REDIRECT_URI}#access_token=tok-after-close&expires_in=3600&state=${state}`;
+    for (const fn of [...updatedListeners]) {
+      fn(77, { url: redirectUrl, status: 'loading' }, { id: 77, url: redirectUrl });
+    }
+    const res = await flowPromise;
+    expect(res).toEqual({
+      ok: true,
+      accessToken: 'tok-after-close',
+      expiresAt: 3_000_000 + 3600 * 1000,
+    });
+    expect(remove).toHaveBeenCalledWith(77);
+
+    // If tabs.create fails, sender tab (12) must stay open so the user sees the error
+    const failRemove = vi.fn(async () => undefined);
+    const failTabsApi: TabsOAuthApiLike = {
+      create: vi.fn(async () => {
+        throw new Error('Could not create tab');
+      }),
+      remove: failRemove,
+      addOnUpdatedListener: () => undefined,
+      removeOnUpdatedListener: () => undefined,
+      addOnRemovedListener: () => undefined,
+      removeOnRemovedListener: () => undefined,
+    };
+    const failRes = (await handleBackgroundRequest(
+      { type: 'DUOVOCAB_GOOGLE_AUTH', interactive: true, clientId: 'client-mobile' },
+      { tabsOAuthApi: failTabsApi, senderTabId: 12 },
+    )) as BackgroundGoogleAuthResponse;
+    expect(failRes.ok).toBe(false);
+    expect(failRemove).not.toHaveBeenCalled();
   });
 });

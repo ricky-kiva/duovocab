@@ -1344,4 +1344,73 @@ describe('HomeController & HomeView', () => {
     view.unmount();
     container.remove();
   });
+
+  it('calls closeWindow and shows fallback notice below Google Sheets button on Firefox Android when OAuth tab opens', async () => {
+    const listeners = new Set<(msg: unknown) => void>();
+    const prevBrowser = (globalThis as Record<string, unknown>).browser;
+    (globalThis as Record<string, unknown>).browser = {
+      runtime: {
+        onMessage: {
+          addListener: (fn: (msg: unknown) => void) => listeners.add(fn),
+          removeListener: (fn: (msg: unknown) => void) => listeners.delete(fn),
+        },
+      },
+    };
+    try {
+      const h = await createTestHarness({
+        userAgent: 'Mozilla/5.0 (Android 14; Mobile; rv:142.0) Gecko/142.0 Firefox/142.0',
+      });
+      const closeWindow = vi.fn();
+      const container = document.createElement('div');
+      const view = createHomeView(h.ctx, { ...h.controllerOpts, closeWindow });
+      view.mount(container);
+      await flushMicrotasks();
+
+      const notice = container.querySelector('#google-oauth-close-notice') as HTMLElement | null;
+      expect(notice).not.toBeNull();
+      expect(notice?.hidden).toBe(true);
+
+      // Directly below connection buttons row, before spreadsheet tags notice
+      const connRow = container.querySelector('.connection-buttons')!;
+      const tagsNotice = container.querySelector('#spreadsheet-tags-notice')!;
+      expect(connRow.nextElementSibling).toBe(notice);
+      expect(notice?.nextElementSibling).toBe(tagsNotice);
+
+      // Emit DUOVOCAB_OAUTH_TAB_OPENED
+      for (const fn of [...listeners]) {
+        fn({ type: 'DUOVOCAB_OAUTH_TAB_OPENED' });
+      }
+      expect(closeWindow).toHaveBeenCalledTimes(1);
+      expect(notice?.hidden).toBe(false);
+      expect(notice?.textContent).toBe(
+        'Close this page and login in the already-open Google sign-in tab.',
+      );
+
+      // Unmount cleans up runtime.onMessage listener
+      view.unmount();
+      expect(listeners.size).toBe(0);
+
+      // Desktop ignores DUOVOCAB_OAUTH_TAB_OPENED
+      const hDesk = await createTestHarness({
+        userAgent: 'Mozilla/5.0 Chrome/130.0.0.0',
+      });
+      const closeDesk = vi.fn();
+      const cDesk = document.createElement('div');
+      const vDesk = createHomeView(hDesk.ctx, { ...hDesk.controllerOpts, closeWindow: closeDesk });
+      vDesk.mount(cDesk);
+      await flushMicrotasks();
+      for (const fn of [...listeners]) {
+        fn({ type: 'DUOVOCAB_OAUTH_TAB_OPENED' });
+      }
+      expect(closeDesk).not.toHaveBeenCalled();
+      expect((cDesk.querySelector('#google-oauth-close-notice') as HTMLElement).hidden).toBe(true);
+      vDesk.unmount();
+    } finally {
+      if (prevBrowser === undefined) {
+        delete (globalThis as Record<string, unknown>).browser;
+      } else {
+        (globalThis as Record<string, unknown>).browser = prevBrowser;
+      }
+    }
+  });
 });

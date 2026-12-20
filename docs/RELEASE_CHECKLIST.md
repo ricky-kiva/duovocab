@@ -18,13 +18,13 @@ Release readiness, automated BDD coverage, bare-minimum manual smoke checks, rol
 
 ---
 
-## 2. Automated Pre-Launch Verification (Verified on `feat/47-bdd-tests-release-checklist`, base `main` @ `0bb7950`)
+## 2. Automated Pre-Launch Verification (Verified on `feat/59-close-ext-tab-on-oauth`, stacked on PR #58 / `main` @ `d6d897d`)
 
 ### 2.1 Code Quality, Build & Packaging Gates
 - [x] `npm run typecheck` (`npx tsc --noEmit`) exits `0`
 - [x] `npm run lint` (`eslint .`) exits `0` (`0` errors, `0` warnings)
-- [x] `npm test` (`vitest run`) passes **`17/17`** test files, **`356/356`** tests in `6.84s` (includes **`3/3`** BDD feature suites / **`82/82`** Gherkin steps via `npm run test:bdd`)
-- [x] `npm run test:e2e` (`playwright test`) passes **`2/2`** real Chromium MV3 extension E2E tests (`5.6s`): popup boot with `0` console/page/CSP errors, real `sql-wasm.wasm` compilation under MV3 CSP, `declarativeNetRequestWithHostAccess` session rules `[1, 2]` registered, and real MV3 service-worker `addNotes` completion after `popup.close()` mid-flight + hydrated status on reopen
+- [x] `npm test` (`vitest run`) passes **`17/17`** test files, **`361/361`** tests in `6.45s` (includes **`3/3`** BDD feature suites / **`82/82`** Gherkin steps via `npm run test:bdd`)
+- [x] `npm run test:e2e` (`playwright test`) passes **`2/2`** real Chromium MV3 extension E2E tests (`4.3s`): popup boot with `0` console/page/CSP errors, real `sql-wasm.wasm` compilation under MV3 CSP, `declarativeNetRequestWithHostAccess` session rules `[1, 2]` registered, and real MV3 service-worker `addNotes` completion after `popup.close()` mid-flight + hydrated status on reopen
 - [x] `npm run verify:archive` passes: runs `npx web-ext build`, verifies `duovocab-1.0.0.zip` (`9` required files, `manifest.version === package.json` `1.0.0`, real `48×48` & `128×128` PNG IHDR dimensions, zero `.env`/`.map`/`.ts`/`node_modules`/secrets)
 - [x] `npm run build` produces clean `dist/` (`popup.html`, `content.js`, `background.js`, `manifest.json`, `icons/`, `assets/sql-wasm.wasm`)
 - [x] `npx web-ext lint --source-dir dist` exits `0` (`0` errors, `0` notices, `1` expected dual-MV3 `BACKGROUND_SERVICE_WORKER_IGNORED` warning)
@@ -63,8 +63,8 @@ Everything automatable (unit, integration, BDD, real Chromium MV3 CSP/WASM/DNR/s
 
 | # | Check | What Is Automated | Remaining Manual Action | Chrome Desktop | Firefox Desktop | Firefox Android |
 |---|---|---|---|---|---|---|
-| 1 | **Live Extension Load, Duolingo & Google OAuth** | Chromium load, `0` console/CSP errors, `sql-wasm.wasm`, DNR rules (`npm run test:e2e`); Firefox manifest lint (`npm run lint:ext`). *(Note: Playwright does not natively load unsigned WebExtensions in Firefox.)* | Open live Duolingo session & complete real Google OAuth consent once (also confirm popup boots cleanly in Firefox via `npx web-ext run [--target=firefox-android] --source-dir dist`). | `[ ]` *(OAuth only)* | `[ ]` | `[ ]` |
-| 2 | **Live Anki Sync / Import** | Popup-close mid-flight resilience + AnkiConnect v6 `addNotes` wire format in real Chromium MV3 service worker (`npm run test:e2e`). | One live sync against real Anki desktop (`127.0.0.1:8765`), or `.apkg` import on Android. | `[ ]` *(real Anki only)* | `[ ]` *(real Anki only)* | `[ ]` |
+| 1 | **Live Extension Load, Duolingo & Google OAuth** | Chromium load, `0` console/CSP errors, `sql-wasm.wasm`, DNR rules (`npm run test:e2e`); Firefox manifest lint (`npm run lint:ext`). *(Note: Playwright does not natively load unsigned WebExtensions in Firefox.)* | Open live Duolingo session & complete real Google OAuth consent once (also confirm popup boots cleanly in Firefox via `npx web-ext run [--target=firefox-android] --source-dir dist`). | `[x]` Pass | `[x]` Pass | `[x]` Pass |
+| 2 | **Live Anki Sync / Import** | Popup-close mid-flight resilience + AnkiConnect v6 `addNotes` wire format in real Chromium MV3 service worker (`npm run test:e2e`). | One live sync against real Anki desktop (`127.0.0.1:8765`). *(Auto-sync removed on Firefox Android; manual `.apkg` export available.)* | `[x]` Pass | `[x]` Pass | N/A *(removed)* |
 | 3 | **Store Submission** | `web-ext build` zip contents, `v1.0.0` match, zero forbidden files/secrets, and real `48×48` / `128×128` PNG IHDR dimensions (`npm run verify:archive`). | Upload archive, store listing copy, screenshots, and privacy justification (`data_collection_permissions: ["none"]`). | `[ ]` *(upload only)* | `[ ]` *(upload only)* | `[ ]` *(upload only)* |
 
 ---
@@ -92,16 +92,16 @@ Initiate rollback immediately if post-release:
 ### Automated Gate Status
 - `npx tsc --noEmit`: EXIT `0`
 - `npm run lint`: EXIT `0` (`0` errors, `0` warnings)
-- `npm test`: **`17/17` test files, `356/356` tests passed** (`6.84s`; includes **`3/3` BDD feature suites / `82/82` steps**)
-- `npm run test:e2e`: **`2/2` real Chromium MV3 E2E tests passed** (`5.6s`)
+- `npm test`: **`17/17` test files, `361/361` tests passed** (`6.45s`; includes **`3/3` BDD feature suites / `82/82` steps**)
+- `npm run test:e2e`: **`2/2` real Chromium MV3 E2E tests passed** (`4.3s`)
 - `npm run verify:archive`: **PASS** (`duovocab-1.0.0.zip`, `9` files, `v1.0.0`, icons `48×48` & `128×128`, zero forbidden files)
 - `npm run build`: EXIT `0` (`dist/` rebuilt)
 - `npx web-ext lint --source-dir dist`: `0` errors, `0` notices (`1` pre-existing `BACKGROUND_SERVICE_WORKER_IGNORED` warning)
 - `npm audit --omit=dev`: `0` vulnerabilities
 
 ### Go / No-Go Recommendation
-- **Current Recommendation**: **`[x] NO-GO (HOLD)` — Pending Remaining Live Manual Checks (Real OAuth / Live Anki / Firefox Load / Store Upload) & User Approval (`AGENTS.md` §8)** / `[ ] GO`
-- **Rationale**: All automated unit, integration, performance, security, packaging-lint, archive, BDD, and real Chromium MV3 E2E gates pass. Only live external integrations (real Google OAuth consent, real Anki desktop / `.apkg` import on Android, unsigned Firefox load) and store listing upload plus explicit user sign-off remain before submission.
+- **Current Recommendation**: `[x] GO (Pending Merge of PR #58/#60, Store Upload & User Approval per AGENTS.md §8)` / `[ ] NO-GO (HOLD)`
+- **Rationale**: All automated gates (unit, integration, performance, security, packaging-lint, archive, BDD, real Chromium MV3 E2E) and all live manual smoke checks pass across Chrome Desktop, Firefox Desktop, and Firefox Android (Anki auto-sync is N/A on Firefox Android — removed in #54, manual `.apkg` export available). Only merging PR #58/#60, uploading store packages/listings, and explicit user sign-off remain before submission.
 - **User Approval (`AGENTS.md` §8)**:
   - Reviewer: ______________________
   - Decision: `[ ] Approved for Chrome Web Store & AMO Launch` / `[ ] Hold`

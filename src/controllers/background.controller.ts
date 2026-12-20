@@ -4,6 +4,7 @@ import {
   type ConnectionState,
 } from '../models/settings';
 import {
+  GOOGLE_OAUTH_TAB_OPENED_MESSAGE_TYPE,
   GOOGLE_SESSION_EXPIRED_MESSAGE,
   toFriendlyGoogleAuthError,
   type BackgroundGoogleAuthResponse,
@@ -76,6 +77,8 @@ export interface BackgroundHandlerDeps {
   readonly identityApi?: IdentityApiLike;
   readonly tabsOAuthApi?: TabsOAuthApiLike;
   readonly oauthTabTimeoutMs?: number;
+  readonly senderTabId?: number;
+  readonly onOAuthTabOpened?: () => void;
   readonly duolingoRepo?: DuolingoRepository;
   readonly storageRepo?: StorageRepository;
   readonly sheetsRepo?: SheetsRepository;
@@ -136,8 +139,9 @@ interface BackgroundGlobalShape {
     };
     readonly tabs?: BrowserTabsLike;
     readonly runtime?: {
+      readonly sendMessage?: (message: unknown) => Promise<unknown> | void;
       readonly onMessage?: {
-        addListener(listener: (message: unknown) => Promise<unknown> | void): void;
+        addListener(listener: (message: unknown, sender?: unknown) => Promise<unknown> | void): void;
       };
     };
   };
@@ -161,6 +165,7 @@ interface BackgroundGlobalShape {
     readonly tabs?: BrowserTabsLike;
     readonly runtime?: {
       readonly lastError?: { readonly message?: string };
+      readonly sendMessage?: (message: unknown) => Promise<unknown> | void;
       readonly onMessage?: {
         addListener(
           listener: (
@@ -289,13 +294,57 @@ function matchesOAuthRedirectUri(candidateUrl: string, expectedRedirectUri: stri
   }
 }
 
+export function extractExtensionSenderTabId(sender: unknown): number | undefined {
+  if (!isRecord(sender) || !isRecord(sender.tab)) {
+    return undefined;
+  }
+  const tabId = sender.tab.id;
+  if (typeof tabId !== 'number' || !Number.isFinite(tabId)) {
+    return undefined;
+  }
+  const senderUrl =
+    typeof sender.url === 'string'
+      ? sender.url
+      : typeof sender.tab.url === 'string'
+        ? sender.tab.url
+        : '';
+  if (!senderUrl.startsWith('moz-extension://') && !senderUrl.startsWith('chrome-extension://')) {
+    return undefined;
+  }
+  return tabId;
+}
+
+function notifyOAuthTabOpened(override?: () => void): void {
+  if (override) {
+    try {
+      override();
+    } catch {
+      // Non-fatal; caller notification must not abort OAuth flow
+    }
+    return;
+  }
+  const g = globalThis as unknown as BackgroundGlobalShape;
+  const msg = { type: GOOGLE_OAUTH_TAB_OPENED_MESSAGE_TYPE };
+  try {
+    const sendFn = g.browser?.runtime?.sendMessage ?? g.chrome?.runtime?.sendMessage;
+    const maybePromise = sendFn?.(msg);
+    if (maybePromise && typeof (maybePromise as Promise<unknown>).then === 'function') {
+      (maybePromise as Promise<unknown>).catch(() => undefined);
+    }
+  } catch {
+    // Non-fatal when no popup listener is open
+  }
+}
+
 async function launchTabOAuthFlow(params: {
   readonly tabsApi: TabsOAuthApiLike;
   readonly authUrl: string;
   readonly redirectUri: string;
   readonly timeoutMs: number;
+  readonly senderTabId?: number;
+  readonly onOAuthTabOpened?: () => void;
 }): Promise<string | undefined> {
-  const { tabsApi, authUrl, redirectUri, timeoutMs } = params;
+  const { tabsApi, authUrl, redirectUri, timeoutMs, senderTabId, onOAuthTabOpened } = params;
 
   return new Promise<string | undefined>((resolve, reject) => {
     let targetTabId: number | null = null;
@@ -385,6 +434,10 @@ async function launchTabOAuthFlow(params: {
           return;
         }
         targetTabId = created.id;
+        notifyOAuthTabOpened(onOAuthTabOpened);
+        if (typeof senderTabId === 'number' && senderTabId !== targetTabId) {
+          closeTabBestEffort(senderTabId);
+        }
         const earlyUrl = earlyRedirects.get(targetTabId);
         if (earlyUrl) {
           settleResolve(earlyUrl, true);
@@ -593,6 +646,8 @@ async function handleGoogleAuthRequest(
         authUrl,
         redirectUri: FIREFOX_OAUTH_REDIRECT_URI,
         timeoutMs: deps.oauthTabTimeoutMs ?? DEFAULT_OAUTH_TAB_TIMEOUT_MS,
+        ...(deps.senderTabId !== undefined ? { senderTabId: deps.senderTabId } : {}),
+        ...(deps.onOAuthTabOpened !== undefined ? { onOAuthTabOpened: deps.onOAuthTabOpened } : {}),
       });
       if (!responseUrl) {
         return {
@@ -1238,21 +1293,29 @@ export function registerBackgroundMessageListener(deps: BackgroundHandlerDeps = 
   const g = globalThis as unknown as BackgroundGlobalShape;
 
   if (g.browser?.runtime?.onMessage?.addListener) {
-    g.browser.runtime.onMessage.addListener((message: unknown) => {
+    g.browser.runtime.onMessage.addListener((message: unknown, sender?: unknown) => {
       if (!isBackgroundRequest(message)) {
         return undefined;
       }
-      return handleBackgroundRequest(message, deps);
+      const senderTabId = extractExtensionSenderTabId(sender);
+      return handleBackgroundRequest(
+        message,
+        senderTabId !== undefined ? { ...deps, senderTabId } : deps,
+      );
     });
     return;
   }
 
   if (g.chrome?.runtime?.onMessage?.addListener) {
-    g.chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    g.chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!isBackgroundRequest(message)) {
         return false;
       }
-      handleBackgroundRequest(message, deps)
+      const senderTabId = extractExtensionSenderTabId(sender);
+      handleBackgroundRequest(
+        message,
+        senderTabId !== undefined ? { ...deps, senderTabId } : deps,
+      )
         .then((res) => sendResponse(res))
         .catch((err: unknown) => {
           const messageText = err instanceof Error ? err.message : String(err);
