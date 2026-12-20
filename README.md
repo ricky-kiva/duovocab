@@ -14,7 +14,22 @@
   <a href="https://www.mozilla.org/firefox/"><img src="https://img.shields.io/badge/Android%20142%2B-7542E5?logo=firefoxbrowser&amp;logoColor=white" alt="Firefox Android 142+"></a>
 </p>
 
-Browser extension to export your learned Duolingo words to Anki, Google Sheets, CSV, XLSX, or TSV, with optional romanization for non-Roman scripts.
+Browser extension to export your learned Duolingo words to Anki, Google Sheets, CSV, XLSX, APKG, or TSV, with optional romanization for non-Roman scripts.
+
+## Features
+- **Duolingo Extraction:** Extracts words from your logged-in Duolingo account.
+- **Exports:** Supports **CSV**, **XLSX**, **APKG**, and **TSV**. TSV is hidden by default; customize export order and visibility in **Settings**.
+- **Romanization:** Automatically added for non-Roman languages and can be disabled in **Settings**. Korean **Simplify Romanization** makes certain vowel combinations easier to read. Changes apply the next time you click **Sanitize** or **Sync**.
+- **Google Sheets (`SHEETS` tab):** Stores each course in a separate tab in your Google Drive.
+  - Keeps Duolingo words clearly identified with a `duo` tag.
+  - Add or remove tags from multiple words at once.
+  - **Sanitize** removes incomplete or outdated entries, updates romanization, and organizes the list.
+  - **Fill Romanization** is available for non-Roman languages.
+  - Import CSV, TSV, XLSX, and XLS files using the provided CSV or XLSX templates.
+- **Sync & Field Priority:** Each sync adds only new words from Duolingo and also applies your latest Google Sheets changes. Words and translations come from Duolingo, while tags and customized romanization come from Google Sheets. Enable **Also export non-Duolingo words** to include manually added entries.
+- **Anki (Desktop):** Sends words to Anki using one deck per language, with standard and reversed cards. Romanization appears below the word when available.
+- **Runs in Background:** Syncing, cleaning your word list, and Google sign-in continue even after closing the popup.
+
 
 ## Supported Platforms
 
@@ -25,23 +40,6 @@ Browser extension to export your learned Duolingo words to Anki, Google Sheets, 
 | Mozilla Firefox (Android) | `>= 142.0` | Popup and `Extensions -> Duovocab -> Settings`; manual `.apkg` export only (no AnkiConnect sync) |
 
 \*Not pinned in `manifest.json`; reflects the build target.
-
-**Not included in V1:** Opera, iOS Safari, AnkiWeb login, non-Korean Simplify Romanization, and audio in `.apkg` files.
-
-## Features
-
-- **Duolingo Extraction:** Uses your logged-in Duolingo session, adds delays and retries to avoid rate limits, falls back to the Practice Hub Words page if needed, and switches back automatically after reading inactive courses ([ADR 0001](docs/adr/0001-duolingo-course-switch-restore.md)).
-- **Romanization:** Added only for non-Roman scripts and can be turned off in **Settings**. Korean **Simplify Romanization** converts `ㅓ→ô`, `ㅕ→yô`, `ㅡ→ē`, `ㅐ→ê`, `ㅒ→yê`, `ㅙ→wê`, word-final `ㅢ→e`, and word-medial `ㅢ→ēi`. Changes apply on the next **Sanitize** or **Sync**.
-- **Exports:** **CSV**, **XLSX**, **APKG**, and **TSV** (**TSV** is hidden by default; customize order and visibility in **Settings**).
-- **Google Sheets (`SHEETS` tab):** Uses `Duovocab/Duovocab` on Google Drive with one tab per course (e.g., `EN -> KO`):
-  - Keeps the read-only `duo` tag first and at the top of the sheet.
-  - Bulk add/remove tags by range (ascending or descending, starting at row `2`).
-  - **Sanitize** removes incomplete rows and outdated `duo` entries, updates romanization, and re-sorts.
-  - **Fill Romanization** appears only for non-Roman courses.
-  - **Import** supports `.csv`, `.tsv`, `.xlsx`, and `.xls` with `.csv` and `.xlsx` templates.
-- **Sync & Field Priority:** Incremental sync (new words only) applies to Duolingo words; connected Google Sheets edits always sync. For Duolingo words, Duolingo owns **Word** and **Translation**, while Sheets owns **Tags** and customized **Romanization**. Turn on **Also export non-Duolingo words** to include manual rows.
-- **Anki (Desktop):** Syncs through AnkiConnect into one deck per language (`<Language> [<Deck Title>]`, e.g., `Korean [Duovocab]`) using **Basic (and reversed card)**, with smaller romanization below the word on the back.
-- **Runs in Background:** Sync, sanitize, and Google sign-in continue if you close the popup.
 
 ## Quick Start
 
@@ -59,8 +57,6 @@ Browser extension to export your learned Duolingo words to Anki, Google Sheets, 
    - **Chrome Desktop:** `chrome://extensions` → **Developer mode** → **Load unpacked** → select `dist/`.
    - **Firefox Desktop:** `npx web-ext run --source-dir dist` (or load `dist/manifest.json` in `about:debugging`).
    - **Firefox Android:** `npx web-ext run --target=firefox-android --source-dir dist` with USB debugging enabled.
-
-No `.env` file is needed; the public Google OAuth Client ID is in [src/models/settings.ts](src/models/settings.ts).
 
 ## Commands
 
@@ -90,27 +86,16 @@ src/
 └── content/       # Duolingo page bridge
 ```
 
-- **ADRs:** [ADR 0001 — Course Switch-and-Restore](docs/adr/0001-duolingo-course-switch-restore.md)
-- **Design:** [DESIGN.md](DESIGN.md)
-- **Specs:** [mission.md](specs/mission.md), [tech-stack.md](specs/tech-stack.md), [roadmap.md](specs/roadmap.md)
-- **Release checklist:** [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
-
-> Some older docs may lag behind recent merges; treat the code, `package.json`, and `manifest.json` as authoritative.
-
-## CI & Releases
-
-- **CI** ([ci.yml](.github/workflows/ci.yml)): Checks pushes and PRs to `main` (skips docs-only changes).
-- **Releases** ([release.yml](.github/workflows/release.yml)): Publishes tagged `v*` builds to GitHub Releases after version and quality checks pass.
-
 ## Privacy & Security
 
 - Only accesses Duolingo, Google Drive/Sheets, and local AnkiConnect.
 - Collects no user data and stores no Duolingo passwords or OAuth secrets.
-- Escapes card text in Anki and restricts sheet links to HTTPS.
 
 ## Contributing
 
 1. Create an issue.
 2. Branch from `main` (`feat/...`, `fix/...`, `docs/...`).
 3. Commit as `<type>: <summary>`, add or update tests, and run `lint`, `typecheck`, `test`, and `build`.
-4. Open a PR linked to the issue. See [AGENTS.md](AGENTS.md) for full workflow rules.
+4. Open a PR linked to the issue.
+
+© 2026 Ricky Fadel M. All rights reserved.
