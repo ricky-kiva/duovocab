@@ -14,7 +14,7 @@ Release readiness, automated BDD coverage, bare-minimum manual smoke checks, rol
 | **Mozilla Add-ons (AMO)** | Mozilla Firefox Desktop (`>= 140.0`) | `browser_specific_settings.gecko.id: "duovocab@duovocab.ext"`, `strict_min_version: "140.0"`, `background.scripts: ["background.js"]`, `data_collection_permissions.required: ["none"]` | `[ ]` Ready |
 | **Mozilla Add-ons (AMO)** | Mozilla Firefox Android (`>= 142.0`) | `browser_specific_settings.gecko_android.strict_min_version: "142.0"`, verified via `npx web-ext run --target=firefox-android --source-dir dist` | `[ ]` Ready |
 
-**Out of Scope (V1)**: Opera, iOS Safari (`AnkiConnectDroid` instructions are omitted when `platform.isIos` is true), direct AnkiWeb cloud login, non-Korean Simplify Romanization, and APKG audio/TTS bundling.
+**Out of Scope (V1)**: Opera, iOS Safari (`AnkiConnectDroid` instructions are omitted on iOS and removed on Firefox Android), direct AnkiWeb cloud login, non-Korean Simplify Romanization, and APKG audio/TTS bundling.
 
 ---
 
@@ -51,7 +51,7 @@ All former manual QA matrix scenarios (`#1–#12`) are now covered by executable
 
 | Area | Automated BDD Feature File | Verified Scenarios | Status |
 |---|---|---|---|
-| Boot, Manifest, CSP, Icons & Auth | [auth_and_connections.feature](../tests/bdd/features/auth_and_connections.feature) | MV3 `1.0.0` + WASM CSP + `data_collection_permissions: ["none"]` + icons; logged-out clickable Duolingo link without auto-opening tabs; course selection persistence; background Google OAuth provisioning + Sheets tab reveal; friendly session-expired message without internal flags; platform-specific Anki setup guides (Desktop `2055492159`, Firefox Android `AnkiConnectDroid` + APKG, iOS hides `AnkiConnectDroid`) | `[x]` Pass |
+| Boot, Manifest, CSP, Icons & Auth | [auth_and_connections.feature](../tests/bdd/features/auth_and_connections.feature) | MV3 `1.0.0` + WASM CSP + `data_collection_permissions: ["none"]` + icons; logged-out clickable Duolingo link without auto-opening tabs; course selection persistence; background Google OAuth provisioning + Sheets tab reveal; friendly session-expired message without internal flags; platform-specific Anki behavior (Desktop `2055492159`, Firefox Android disables `AnkiConnectDroid`/auto-sync, iOS hides `AnkiConnectDroid`) | `[x]` Pass |
 | Sheets, Tagging, Sanitize & Import | [sheets_and_tagging.feature](../tests/bdd/features/sheets_and_tagging.feature) | White `OPEN` button at end of Actions row; single read-only yellow `duo` chip protected on row edit; ascending/descending 2-based bulk tagging + `duo` removal guard with warning; Sanitize incomplete/stale cleanup + logged-out guard + top-ordered `duo`; reactive Romanization hiding for Roman scripts (`de` vs `ko`); `.csv`/`.xlsx` templates (`EN -> KO`), strict CSV header rejection, partial XLSX import skipping `Notes` with warning | `[x]` Pass |
 | Sync, Exports, Settings & A11y | [sync_export_and_settings.feature](../tests/bdd/features/sync_export_and_settings.feature) | Per-language deck isolation (`Korean [Duovocab]`, `German [Duovocab]`) + synonym dedup (`allowDuplicate: true, duplicateScope: 'deck'`); target-deck wipe recovery; background single-flight job deduplication & completion hydration; CSV/XLSX/TSV/APKG exports + `includeNonDuolingoWords` filter; all 8 Korean simplification vowels; keyboard tab navigation (`ArrowRight`/`End`/`Home`) and `aria-selected` states | `[x]` Pass |
 
@@ -64,7 +64,7 @@ Everything automatable (unit, integration, BDD, real Chromium MV3 CSP/WASM/DNR/s
 | # | Check | What Is Automated | Remaining Manual Action | Chrome Desktop | Firefox Desktop | Firefox Android |
 |---|---|---|---|---|---|---|
 | 1 | **Live Extension Load, Duolingo & Google OAuth** | Chromium load, `0` console/CSP errors, `sql-wasm.wasm`, DNR rules (`npm run test:e2e`); Firefox manifest lint (`npm run lint:ext`). *(Note: Playwright does not natively load unsigned WebExtensions in Firefox.)* | Open live Duolingo session & complete real Google OAuth consent once (also confirm popup boots cleanly in Firefox via `npx web-ext run [--target=firefox-android] --source-dir dist`). | `[ ]` *(OAuth only)* | `[ ]` | `[ ]` |
-| 2 | **Live Anki Sync / Import** | Popup-close mid-flight resilience + AnkiConnect v6 `addNotes` wire format in real Chromium MV3 service worker (`npm run test:e2e`). | One live sync against real Anki desktop (`127.0.0.1:8765`), or AnkiConnectDroid / `.apkg` import on Android. | `[ ]` *(real Anki only)* | `[ ]` *(real Anki only)* | `[ ]` |
+| 2 | **Live Anki Sync / Import** | Popup-close mid-flight resilience + AnkiConnect v6 `addNotes` wire format in real Chromium MV3 service worker (`npm run test:e2e`). | One live sync against real Anki desktop (`127.0.0.1:8765`), or `.apkg` import on Android. | `[ ]` *(real Anki only)* | `[ ]` *(real Anki only)* | `[ ]` |
 | 3 | **Store Submission** | `web-ext build` zip contents, `v1.0.0` match, zero forbidden files/secrets, and real `48×48` / `128×128` PNG IHDR dimensions (`npm run verify:archive`). | Upload archive, store listing copy, screenshots, and privacy justification (`data_collection_permissions: ["none"]`). | `[ ]` *(upload only)* | `[ ]` *(upload only)* | `[ ]` *(upload only)* |
 
 ---
@@ -101,7 +101,7 @@ Initiate rollback immediately if post-release:
 
 ### Go / No-Go Recommendation
 - **Current Recommendation**: **`[x] NO-GO (HOLD)` — Pending Remaining Live Manual Checks (Real OAuth / Live Anki / Firefox Load / Store Upload) & User Approval (`AGENTS.md` §8)** / `[ ] GO`
-- **Rationale**: All automated unit, integration, performance, security, packaging-lint, archive, BDD, and real Chromium MV3 E2E gates pass. Only live external integrations (real Google OAuth consent, real Anki desktop / AnkiConnectDroid / `.apkg` import on Android, unsigned Firefox load) and store listing upload plus explicit user sign-off remain before submission.
+- **Rationale**: All automated unit, integration, performance, security, packaging-lint, archive, BDD, and real Chromium MV3 E2E gates pass. Only live external integrations (real Google OAuth consent, real Anki desktop / `.apkg` import on Android, unsigned Firefox load) and store listing upload plus explicit user sign-off remain before submission.
 - **User Approval (`AGENTS.md` §8)**:
   - Reviewer: ______________________
   - Decision: `[ ] Approved for Chrome Web Store & AMO Launch` / `[ ] Hold`
