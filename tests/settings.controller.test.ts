@@ -378,7 +378,11 @@ describe('background.controller', () => {
       { duolingoRepo },
     );
 
-    expect(duolingoRepo.fetchLearnedLexemes).toHaveBeenCalledWith('en', 'ko');
+    expect(duolingoRepo.fetchLearnedLexemes).toHaveBeenCalledWith(
+      'en',
+      'ko',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(res).toEqual(lexemesPayload);
   });
 

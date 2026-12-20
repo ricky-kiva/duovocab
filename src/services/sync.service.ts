@@ -1,5 +1,5 @@
 import type { AppSettings, ConnectionState } from '../models/settings';
-import type { CourseSyncCache, SyncDiff, SyncResult } from '../models/sync';
+import { throwIfOperationCancelled, type CourseSyncCache, type SyncDiff, type SyncResult } from '../models/sync';
 import {
   buildLanguageDeckTitle,
   computeEntryContentHash,
@@ -313,6 +313,7 @@ export interface SyncParams {
   readonly connections: ConnectionState;
   readonly duolingoCheckSkipped?: boolean;
   readonly duolingoSkipReason?: string;
+  readonly signal?: AbortSignal;
 }
 
 export class SyncService {
@@ -338,9 +339,12 @@ export class SyncService {
       connections,
       duolingoCheckSkipped = false,
       duolingoSkipReason,
+      signal,
     } = params;
 
+    throwIfOperationCancelled(signal);
     const cache = await this.deps.storageRepo.getCourseSyncCache(courseKey);
+    throwIfOperationCancelled(signal);
     const customRomanizedSet = new Set(cache.customRomanizedKeys ?? []);
     const warnings: string[] = [];
 
@@ -393,6 +397,7 @@ export class SyncService {
           sheetMeta.spreadsheetId,
           sheetMeta.sheetTitle,
         );
+        throwIfOperationCancelled(signal);
         sheetEntries = parseSpreadsheetRows(rows, {
           learningLanguage,
           customRomanizedKeys: customRomanizedSet,
@@ -440,6 +445,7 @@ export class SyncService {
       settings.disableRomanization,
     );
     if (connections.googleSheetsConnected && sheetMeta && sheetEntriesToWrite !== null) {
+      throwIfOperationCancelled(signal);
       const accessToken = connections.googleAccessToken ?? '';
       try {
         await this.deps.sheetsRepo.writeSanitizedSheet(
@@ -467,6 +473,7 @@ export class SyncService {
     const nextNoteIds: Record<string, number> = { ...cache.syncedNoteIds };
 
     if (connections.ankiConnectConnected) {
+      throwIfOperationCancelled(signal);
       const baseUrl = connections.ankiConnectUrl;
       const deckName = buildLanguageDeckTitle(settings.ankiDeckTitle, learningLanguage);
       const escapedDeck = escapeAnkiQueryValue(deckName);
@@ -484,6 +491,7 @@ export class SyncService {
       );
       if (trackedNoteIds.length > 0) {
         for (let i = 0; i < trackedNoteIds.length; i += DECK_MOVE_NOTE_ID_CHUNK_SIZE) {
+          throwIfOperationCancelled(signal);
           const chunk = trackedNoteIds.slice(i, i + DECK_MOVE_NOTE_ID_CHUNK_SIZE);
           const cardsToMove = await this.deps.ankiRepo.findCards(
             `nid:${chunk.join(',')} -deck:"${escapedDeck}"`,
@@ -535,6 +543,7 @@ export class SyncService {
       }
 
       for (const item of diff.toUpdate) {
+        throwIfOperationCancelled(signal);
         const { entry, noteId } = item;
         const resolvedNoteId =
           noteId !== undefined && deckState.noteIds.has(noteId)
@@ -586,6 +595,7 @@ export class SyncService {
         }
 
         if (filteredEntriesToAdd.length > 0) {
+          throwIfOperationCancelled(signal);
           const cardsToAdd = filteredEntriesToAdd.map((entry) => buildAnkiCardContent(entry));
           const noteInputs: AnkiNoteInput[] = cardsToAdd.map((card) => ({
             deckName,

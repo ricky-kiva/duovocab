@@ -135,6 +135,7 @@ export async function initPopupShell(
   const tabPanel = doc.getElementById('tab-panel');
   const globalLoadingEl = doc.getElementById('global-loading');
   const globalLoadingLabelEl = doc.getElementById('global-loading-label');
+  const globalLoadingCancelBtn = doc.getElementById('global-loading-cancel') as HTMLButtonElement | null;
   const globalErrorEl = doc.getElementById('global-error');
 
   if (!tabPanel) {
@@ -156,6 +157,7 @@ export async function initPopupShell(
   let activeTab: TabId = 'home';
   let activeCourse: DuolingoCourse | null = null;
   let mountedView: TabView | null = null;
+  let activeCancelHandler: (() => void) | null = null;
   let destroyed = false;
 
   const viewCache = new Map<TabId, TabView>();
@@ -182,6 +184,20 @@ export async function initPopupShell(
     if (globalLoadingLabelEl) {
       globalLoadingLabelEl.textContent = hasLabel ? trimmedLabel : '';
       setElementVisible(globalLoadingLabelEl, status.loading && hasLabel);
+    }
+
+    const canCancel = status.loading && status.cancellable === true && typeof status.onCancel === 'function';
+    if (canCancel) {
+      activeCancelHandler = status.onCancel ?? null;
+    } else {
+      activeCancelHandler = null;
+    }
+    if (globalLoadingCancelBtn) {
+      setElementVisible(globalLoadingCancelBtn, canCancel);
+      globalLoadingCancelBtn.disabled = false;
+      const cancelLabel = hasLabel ? `Cancel ${trimmedLabel.replace(/\.+$/, '')}` : 'Cancel';
+      globalLoadingCancelBtn.setAttribute('aria-label', cancelLabel);
+      globalLoadingCancelBtn.title = cancelLabel;
     }
 
     if (globalErrorEl) {
@@ -306,6 +322,22 @@ export async function initPopupShell(
   };
 
   const cleanups: Array<() => void> = [];
+
+  if (globalLoadingCancelBtn) {
+    const onCancelClick = (): void => {
+      const handler = activeCancelHandler;
+      if (!handler || globalLoadingCancelBtn.disabled) {
+        return;
+      }
+      globalLoadingCancelBtn.disabled = true;
+      activeCancelHandler = null;
+      handler();
+    };
+    globalLoadingCancelBtn.addEventListener('click', onCancelClick);
+    cleanups.push(() => {
+      globalLoadingCancelBtn.removeEventListener('click', onCancelClick);
+    });
+  }
 
   for (const item of tabButtons) {
     const btn = item.btn;

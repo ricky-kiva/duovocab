@@ -3,6 +3,7 @@ import {
   DefaultDuolingoRepository,
   DuolingoAuthError,
   extractUserIdFromJwt,
+  fetchCourseLexemesAutoSwitch,
   fetchCourseLexemesDirect,
   fetchUserAndCoursesDirect,
   scrapePracticeHubDom,
@@ -1490,5 +1491,86 @@ describe('duolingo.content.ts bridge', () => {
       authenticated: true,
       error: 'Duolingo lexemes request failed with HTTP 404.',
     });
+  });
+
+  it('rethrows cancellation instead of falling back to DOM scraping when signal aborts', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            const err = new Error('Operation cancelled.');
+            err.name = 'AbortError';
+            reject(err);
+          },
+          { once: true },
+        );
+      });
+    });
+
+    const jwt = createFakeJwt({ sub: '321' });
+    document.body.innerHTML = `<main><ul><li><h3>사과</h3><p>apple</p></li></ul></main>`;
+    const repo = new DefaultDuolingoRepository({
+      fetchFn: fetchMock,
+      doc: document,
+      locationHref: 'https://www.duolingo.com/practice-hub/words',
+      cookiesApi: {
+        get: async () => ({ value: jwt }),
+      },
+    });
+
+    const promise = repo.fetchLearnedLexemes('en', 'ko', {
+      signal: controller.signal,
+    });
+    controller.abort();
+
+    await expect(promise).rejects.toThrow();
+  });
+
+  it('still restores original course in finally when signal aborts during inactive course switch', async () => {
+    const controller = new AbortController();
+    const patchedCourses: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (url, init) => {
+      const urlStr = String(url);
+      if (init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body)) as { currentCourseId: string };
+        patchedCourses.push(body.currentCourseId);
+        return jsonResponse({ currentCourseId: body.currentCourseId });
+      }
+      if (urlStr.includes('fields=id,currentCourseId,courses,currentCourse')) {
+        const isSwitched = patchedCourses.includes('DUOLINGO_KO_EN');
+        return jsonResponse({
+          id: 1,
+          currentCourseId: isSwitched ? 'DUOLINGO_KO_EN' : 'DUOLINGO_ES_EN',
+          courses: [
+            { id: 'DUOLINGO_ES_EN', title: 'Spanish', fromLanguage: 'en', learningLanguage: 'es' },
+            { id: 'DUOLINGO_KO_EN', title: 'Korean', fromLanguage: 'en', learningLanguage: 'ko' },
+          ],
+          currentCourse: {
+            fromLanguage: 'en',
+            learningLanguage: isSwitched ? 'ko' : 'es',
+            pathSectioned: [],
+          },
+        });
+      }
+      if (urlStr.includes('learned-lexemes')) {
+        controller.abort();
+        const err = new Error('Operation cancelled.');
+        err.name = 'AbortError';
+        throw err;
+      }
+      return jsonResponse({});
+    });
+
+    await expect(
+      fetchCourseLexemesAutoSwitch('1', 'en', 'ko', {
+        fetchFn: fetchMock,
+        sleep: async () => {},
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow();
+
+    expect(patchedCourses).toEqual(['DUOLINGO_KO_EN', 'DUOLINGO_ES_EN']);
   });
 });
