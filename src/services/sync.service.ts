@@ -14,7 +14,9 @@ import {
 import {
   AnkiConnectError,
   escapeAnkiQueryValue,
-  loadExistingDeckWordsMap,
+  extractWordFromAnkiBack,
+  loadExistingDeckState,
+  type AnkiNoteInfo,
   type AnkiNoteInput,
   type AnkiRepository,
 } from '../repositories/anki.repo';
@@ -458,6 +460,7 @@ export class SyncService {
     let addedCount = 0;
     let updatedCount = 0;
     let duplicateUnchangedCount = 0;
+    let verifiedUnchangedCount = diff.unchangedCount;
     let ankiSynced = false;
 
     const nextHashes: Record<string, string> = { ...cache.syncedNoteHashes };
@@ -466,6 +469,7 @@ export class SyncService {
     if (connections.ankiConnectConnected) {
       const baseUrl = connections.ankiConnectUrl;
       const deckName = buildLanguageDeckTitle(settings.ankiDeckTitle, learningLanguage);
+      const escapedDeck = escapeAnkiQueryValue(deckName);
 
       await this.deps.ankiRepo.ensureDeck(deckName, baseUrl);
       await this.deps.ankiRepo.ensureBasicReversedModel(ANKI_CARD_CSS, baseUrl);
@@ -479,7 +483,6 @@ export class SyncService {
         ),
       );
       if (trackedNoteIds.length > 0) {
-        const escapedDeck = escapeAnkiQueryValue(deckName);
         for (let i = 0; i < trackedNoteIds.length; i += DECK_MOVE_NOTE_ID_CHUNK_SIZE) {
           const chunk = trackedNoteIds.slice(i, i + DECK_MOVE_NOTE_ID_CHUNK_SIZE);
           const cardsToMove = await this.deps.ankiRepo.findCards(
@@ -492,11 +495,55 @@ export class SyncService {
         }
       }
 
+      // Inspect the actual target deck once per sync so stale cache entries
+      // (deleted deck, deleted notes, fresh Anki profile) are re-added cleanly
+      // and pre-existing words are never duplicated.
+      const deckState = await loadExistingDeckState(this.deps.ankiRepo, deckName, baseUrl);
+
       const entriesToAdd: VocabEntry[] = [...diff.toAdd];
+      const updateKeys = new Set(diff.toUpdate.map((item) => item.entry.id));
+      const addKeys = new Set(diff.toAdd.map((entry) => entry.id));
+
+      // Re-verify entries marked unchanged in cache still exist in the target deck.
+      verifiedUnchangedCount = 0;
+      for (const entry of mergedEntries) {
+        if (entry.source === 'manual' && !settings.includeNonDuolingoWords) {
+          continue;
+        }
+        if (addKeys.has(entry.id) || updateKeys.has(entry.id)) {
+          continue;
+        }
+
+        const cachedNoteId = cache.syncedNoteIds[entry.id];
+        if (cachedNoteId !== undefined && deckState.noteIds.has(cachedNoteId)) {
+          verifiedUnchangedCount += 1;
+          continue;
+        }
+
+        const existingInfo = deckState.byWord.get(entry.id);
+        if (existingInfo) {
+          nextNoteIds[entry.id] = existingInfo.noteId;
+          nextHashes[entry.id] = entry.contentHash;
+          verifiedUnchangedCount += 1;
+          continue;
+        }
+
+        // Cached note is missing from the target deck — drop stale metadata and re-add.
+        delete nextNoteIds[entry.id];
+        delete nextHashes[entry.id];
+        entriesToAdd.push(entry);
+      }
 
       for (const item of diff.toUpdate) {
         const { entry, noteId } = item;
-        if (noteId === undefined) {
+        const resolvedNoteId =
+          noteId !== undefined && deckState.noteIds.has(noteId)
+            ? noteId
+            : deckState.byWord.get(entry.id)?.noteId;
+
+        if (resolvedNoteId === undefined) {
+          delete nextNoteIds[entry.id];
+          delete nextHashes[entry.id];
           entriesToAdd.push(entry);
           continue;
         }
@@ -504,12 +551,12 @@ export class SyncService {
         const card = buildAnkiCardContent(entry);
         try {
           await this.deps.ankiRepo.updateNoteFields(
-            noteId,
+            resolvedNoteId,
             { Front: card.front, Back: card.back },
             baseUrl,
           );
-          await this.deps.ankiRepo.updateNoteTags(noteId, card.tags, baseUrl);
-          nextNoteIds[entry.id] = noteId;
+          await this.deps.ankiRepo.updateNoteTags(resolvedNoteId, card.tags, baseUrl);
+          nextNoteIds[entry.id] = resolvedNoteId;
           nextHashes[entry.id] = entry.contentHash;
           updatedCount += 1;
         } catch (err) {
@@ -526,14 +573,9 @@ export class SyncService {
       if (entriesToAdd.length > 0) {
         // Pre-insert dedup strictly scoped to the target deck so repeated syncs
         // never create duplicates or fail on duplicate-note errors even without cache.
-        const existingDeckWords = await loadExistingDeckWordsMap(
-          this.deps.ankiRepo,
-          deckName,
-          baseUrl,
-        );
         const filteredEntriesToAdd: VocabEntry[] = [];
         for (const entry of entriesToAdd) {
-          const existingInfo = existingDeckWords.get(entry.id);
+          const existingInfo = deckState.byWord.get(entry.id);
           if (existingInfo) {
             nextNoteIds[entry.id] = existingInfo.noteId;
             nextHashes[entry.id] = entry.contentHash;
@@ -553,10 +595,13 @@ export class SyncService {
               Back: card.back,
             },
             tags: card.tags,
+            options: {
+              allowDuplicate: true,
+              duplicateScope: 'deck',
+            },
           }));
 
           const addedIds = await this.deps.ankiRepo.addNotes(noteInputs, baseUrl);
-          const escapedDeck = escapeAnkiQueryValue(deckName);
 
           for (let i = 0; i < filteredEntriesToAdd.length; i++) {
             const entry = filteredEntriesToAdd[i]!;
@@ -570,30 +615,59 @@ export class SyncService {
               continue;
             }
 
-            // Duplicate recovery: locate pre-existing note in Anki and skip or update idempotently
+            // Duplicate recovery: locate pre-existing note matching this exact word
+            // so we never overwrite a different word or another language's card.
             const escapedFront = escapeAnkiQueryValue(card.front);
-            let foundIds = await this.deps.ankiRepo.findNotes(
+            const deckFoundIds = await this.deps.ankiRepo.findNotes(
               `deck:"${escapedDeck}" Front:"${escapedFront}"`,
               baseUrl,
             );
-            if (foundIds.length === 0) {
-              foundIds = await this.deps.ankiRepo.findNotes(
+            let matchedFromGlobal = false;
+            let candidateIds: readonly number[] = deckFoundIds;
+            if (candidateIds.length === 0) {
+              candidateIds = await this.deps.ankiRepo.findNotes(
                 `Front:"${escapedFront}"`,
                 baseUrl,
               );
+              matchedFromGlobal = candidateIds.length > 0;
             }
-            if (foundIds.length === 0 && card.front !== entry.word) {
+            if (candidateIds.length === 0 && card.front !== entry.word) {
               const escapedWord = escapeAnkiQueryValue(entry.word);
-              foundIds = await this.deps.ankiRepo.findNotes(
+              candidateIds = await this.deps.ankiRepo.findNotes(
                 `deck:"${escapedDeck}" Front:"${escapedWord}"`,
                 baseUrl,
               );
+              matchedFromGlobal = false;
             }
 
-            const existingId = foundIds[0];
+            let existingId: number | undefined;
+            let existingInfo: AnkiNoteInfo | undefined;
+
+            if (candidateIds.length > 0) {
+              const infoList = await this.deps.ankiRepo.notesInfo(candidateIds, baseUrl);
+              const matchingInfo = infoList.find(
+                (info) =>
+                  normalizeWordKey(extractWordFromAnkiBack(info.fields.Back?.value ?? '')) ===
+                  entry.id,
+              );
+              if (matchingInfo) {
+                existingId = matchingInfo.noteId;
+                existingInfo = matchingInfo;
+              } else if (!matchedFromGlobal && infoList.length === 0) {
+                existingId = candidateIds[0];
+              }
+            }
+
             if (existingId !== undefined) {
-              const infoList = await this.deps.ankiRepo.notesInfo([existingId], baseUrl);
-              const existingInfo = infoList.find((info) => info.noteId === existingId);
+              if (matchedFromGlobal) {
+                const cardsToMove = await this.deps.ankiRepo.findCards(
+                  `nid:${existingId} -deck:"${escapedDeck}"`,
+                  baseUrl,
+                );
+                if (cardsToMove.length > 0) {
+                  await this.deps.ankiRepo.changeDeck(cardsToMove, deckName, baseUrl);
+                }
+              }
 
               if (existingInfo) {
                 const fieldsMatch =
@@ -669,7 +743,7 @@ export class SyncService {
     return {
       addedCount,
       updatedCount,
-      unchangedCount: ankiSynced ? diff.unchangedCount + duplicateUnchangedCount : 0,
+      unchangedCount: ankiSynced ? verifiedUnchangedCount + duplicateUnchangedCount : 0,
       duolingoNewWordsCount: newDuolingoCount,
       sheetSynced,
       ankiSynced,

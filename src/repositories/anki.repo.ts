@@ -1,6 +1,11 @@
 import { normalizeWordKey } from '../models/vocab';
 import { ANKI_MODEL_NAME } from '../services/anki-card.service';
 
+export interface AnkiNoteOptions {
+  readonly allowDuplicate?: boolean;
+  readonly duplicateScope?: 'deck' | 'collection';
+}
+
 export interface AnkiNoteInput {
   readonly deckName: string;
   readonly modelName: string; // 'Basic (and reversed card)'
@@ -9,6 +14,7 @@ export interface AnkiNoteInput {
     readonly Back: string;
   };
   readonly tags: readonly string[];
+  readonly options?: AnkiNoteOptions;
 }
 
 export interface AnkiNoteInfo {
@@ -81,27 +87,34 @@ export function extractWordFromAnkiBack(backHtml: string): string {
 
 const NOTES_INFO_CHUNK_SIZE = 200;
 
+export interface AnkiDeckState {
+  readonly noteIds: ReadonlySet<number>;
+  readonly byWord: Map<string, AnkiNoteInfo>;
+}
+
 /**
- * Loads existing notes in the target Anki deck keyed by normalized word from Back HTML.
+ * Loads existing note IDs and normalized word map for the target Anki deck.
  * Scoped strictly to `deck:"<deckName>"` so words in other language decks are never conflated.
  */
-export async function loadExistingDeckWordsMap(
+export async function loadExistingDeckState(
   ankiRepo: AnkiRepository,
   deckName: string,
   baseUrl?: string,
-): Promise<Map<string, AnkiNoteInfo>> {
+): Promise<AnkiDeckState> {
   const escapedDeck = escapeAnkiQueryValue(deckName);
-  const noteIds = await ankiRepo.findNotes(`deck:"${escapedDeck}"`, baseUrl);
+  const foundIds = await ankiRepo.findNotes(`deck:"${escapedDeck}"`, baseUrl);
+  const noteIds = new Set<number>(foundIds);
   const byWord = new Map<string, AnkiNoteInfo>();
 
-  if (noteIds.length === 0) {
-    return byWord;
+  if (foundIds.length === 0) {
+    return { noteIds, byWord };
   }
 
-  for (let i = 0; i < noteIds.length; i += NOTES_INFO_CHUNK_SIZE) {
-    const chunk = noteIds.slice(i, i + NOTES_INFO_CHUNK_SIZE);
+  for (let i = 0; i < foundIds.length; i += NOTES_INFO_CHUNK_SIZE) {
+    const chunk = foundIds.slice(i, i + NOTES_INFO_CHUNK_SIZE);
     const infoList = await ankiRepo.notesInfo(chunk, baseUrl);
     for (const info of infoList) {
+      noteIds.add(info.noteId);
       const backHtml = info.fields.Back?.value ?? '';
       const word = extractWordFromAnkiBack(backHtml);
       const key = normalizeWordKey(word);
@@ -111,7 +124,20 @@ export async function loadExistingDeckWordsMap(
     }
   }
 
-  return byWord;
+  return { noteIds, byWord };
+}
+
+/**
+ * Loads existing notes in the target Anki deck keyed by normalized word from Back HTML.
+ * Scoped strictly to `deck:"<deckName>"` so words in other language decks are never conflated.
+ */
+export async function loadExistingDeckWordsMap(
+  ankiRepo: AnkiRepository,
+  deckName: string,
+  baseUrl?: string,
+): Promise<Map<string, AnkiNoteInfo>> {
+  const state = await loadExistingDeckState(ankiRepo, deckName, baseUrl);
+  return state.byWord;
 }
 
 export class AnkiConnectError extends Error {
@@ -402,6 +428,18 @@ export class DefaultAnkiRepository implements AnkiRepository {
           Back: note.fields.Back,
         },
         tags: [...note.tags],
+        ...(note.options !== undefined
+          ? {
+              options: {
+                ...(note.options.allowDuplicate !== undefined
+                  ? { allowDuplicate: note.options.allowDuplicate }
+                  : {}),
+                ...(note.options.duplicateScope !== undefined
+                  ? { duplicateScope: note.options.duplicateScope }
+                  : {}),
+              },
+            }
+          : {}),
       }));
 
       try {
