@@ -165,7 +165,8 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-base);
+  flex-wrap: nowrap;
+  gap: var(--space-sm);
   min-height: 70px;
   padding-top: var(--space-sm);
   padding-bottom: var(--space-sm);
@@ -198,6 +199,14 @@ a {
   display: flex;
   align-items: center;
   gap: var(--space-lg);
+  flex-shrink: 0;
+}
+
+.nav-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-shrink: 0;
 }
 
 .nav-links {
@@ -224,8 +233,10 @@ a {
   color: var(--color-primary-heading);
 }
 
-/* Theme Toggle Button */
-.theme-toggle {
+/* Theme Toggle & Menu Buttons */
+.theme-toggle,
+.menu-toggle,
+.drawer-close {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -242,19 +253,124 @@ a {
   transition: transform 80ms ease, background-color 120ms ease, color 120ms ease, box-shadow 80ms ease;
 }
 
-.theme-toggle:hover {
+.theme-toggle:hover,
+.menu-toggle:hover,
+.drawer-close:hover {
   background-color: var(--color-surface-subtle);
   color: var(--color-ink-display);
 }
 
-.theme-toggle:active {
+.theme-toggle:active,
+.menu-toggle:active,
+.drawer-close:active {
   transform: translateY(2px);
   box-shadow: 0 0 0 var(--color-hairline);
 }
 
-.theme-icon {
+.menu-toggle {
+  display: none;
+}
+
+.theme-icon,
+.menu-icon {
   width: 20px;
   height: 20px;
+}
+
+/* Mobile Sidebar Drawer */
+body.drawer-open {
+  overflow: hidden;
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background-color: rgba(4, 44, 96, 0.35);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms ease;
+}
+
+.drawer-backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nav-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 100;
+  width: min(280px, 84vw);
+  background-color: var(--color-canvas);
+  border-left: 2px solid var(--color-hairline);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 220ms;
+}
+
+.nav-drawer.is-open {
+  transform: translateX(0);
+  visibility: visible;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  min-height: 70px;
+  padding: var(--space-sm) var(--space-base);
+  border-bottom: 2px solid var(--color-hairline);
+}
+
+.drawer-nav {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-base);
+  gap: 6px;
+}
+
+.drawer-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.drawer-links a {
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 var(--space-base);
+  border-radius: var(--radius-md);
+  text-decoration: none;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--color-body-strong);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.drawer-links a:hover {
+  background-color: var(--color-surface-subtle);
+  color: var(--color-ink-display);
+}
+
+.drawer-links a[aria-current='page'] {
+  background-color: var(--color-primary-soft);
+  color: var(--color-primary-soft-ink);
+}
+
+.drawer-divider {
+  border: 0;
+  border-top: 2px solid var(--color-hairline);
+  margin: var(--space-xs) 0;
 }
 
 .theme-icon--sun {
@@ -344,7 +460,12 @@ a {
 @media (prefers-reduced-motion: reduce) {
   .btn,
   .nav-links a,
-  .theme-toggle {
+  .theme-toggle,
+  .menu-toggle,
+  .drawer-close,
+  .drawer-backdrop,
+  .nav-drawer,
+  .drawer-links a {
     transition: none;
   }
 }
@@ -804,22 +925,32 @@ a {
   }
 }
 
+@media (max-width: 640px) {
+  .desktop-nav {
+    display: none;
+  }
+
+  .menu-toggle {
+    display: inline-flex;
+  }
+
+  .nav-actions {
+    gap: var(--space-xs);
+  }
+}
+
 @media (max-width: 520px) {
   .container {
     padding: 0 var(--space-base);
   }
 
-  .nav-inner {
-    flex-wrap: wrap;
-    justify-content: center;
+  .brand-name {
+    font-size: 21px;
   }
 
-  .nav-actions {
-    gap: var(--space-base);
-  }
-
-  .nav-links {
-    gap: var(--space-base);
+  .brand-logo {
+    width: 32px;
+    height: 32px;
   }
 
   .btn {
