@@ -328,6 +328,15 @@ body.drawer-open {
   border-bottom: 2px solid var(--color-hairline);
 }
 
+.drawer-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--color-body-strong);
+  line-height: 1;
+}
+
 .drawer-nav {
   display: flex;
   flex-direction: column;
