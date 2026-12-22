@@ -16,6 +16,7 @@
       rel="stylesheet"
     />
     <link rel="stylesheet" href="../styles.css" />
+    <script src="../theme.js"></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to main content</a>
@@ -26,13 +27,31 @@
           <img class="brand-logo" src="../assets/logo.png" alt="Duovocab logo" width="36" height="36" />
           <span class="brand-name">duovocab</span>
         </a>
-        <nav aria-label="Primary">
-          <ul class="nav-links">
-            <li><a href="../">Home</a></li>
-            <li><a href="../privacy-policy/">Privacy</a></li>
-            <li><a href="./" aria-current="page">Terms</a></li>
-          </ul>
-        </nav>
+        <div class="nav-actions">
+          <nav aria-label="Primary">
+            <ul class="nav-links">
+              <li><a href="../">Home</a></li>
+              <li><a href="../privacy-policy/">Privacy</a></li>
+              <li><a href="./" aria-current="page">Terms</a></li>
+            </ul>
+          </nav>
+          <button
+            class="theme-toggle"
+            type="button"
+            data-theme-toggle
+            aria-label="Switch to dark theme"
+            aria-pressed="false"
+            title="Switch to dark theme"
+          >
+            <svg class="theme-icon theme-icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
+            </svg>
+            <svg class="theme-icon theme-icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+          </button>
+        </div>
       </div>
     </header>
 
