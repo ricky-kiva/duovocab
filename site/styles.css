@@ -1,11 +1,14 @@
 /* Duovocab Website — Design System derived from DESIGN.md */
 
 :root {
+  color-scheme: light;
   --color-canvas: #ffffff;
   --color-surface-subtle: #f7f7f7;
   --color-primary: #58cc02;
   --color-primary-pressed: #58a700;
+  --color-primary-heading: #58a700;
   --color-primary-soft: #d7ffb8;
+  --color-primary-soft-ink: #58a700;
   --color-ink-display: #042c60;
   --color-body: #3c3c3c;
   --color-body-strong: #4b4b4b;
@@ -15,6 +18,8 @@
   --color-macaw-pressed: #1899d6;
   --color-hairline: #e5e5e5;
   --color-link: #0000ee;
+  --color-code-bg: #f7f7f7;
+  --color-primary-hover: #61e002;
 
   --font-display: 'Nunito', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
   --font-body: 'Nunito', ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, sans-serif;
@@ -34,6 +39,52 @@
 
   --container-max: 1024px;
   --prose-max: 720px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --color-canvas: #131f24;
+    --color-surface-subtle: #1b2b33;
+    --color-primary: #58cc02;
+    --color-primary-pressed: #46a302;
+    --color-primary-heading: #7ae02e;
+    --color-primary-soft: #1f3b16;
+    --color-primary-soft-ink: #a5ed6e;
+    --color-ink-display: #f1f7fb;
+    --color-body: #dce8ef;
+    --color-body-strong: #f1f7fb;
+    --color-body-muted: #9cb2be;
+    --color-body-soft: #6f8896;
+    --color-macaw: #49c0f8;
+    --color-macaw-pressed: #1cb0f6;
+    --color-hairline: #2d434e;
+    --color-link: #6ec9ff;
+    --color-code-bg: #1b2b33;
+    --color-primary-hover: #66dd09;
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --color-canvas: #131f24;
+  --color-surface-subtle: #1b2b33;
+  --color-primary: #58cc02;
+  --color-primary-pressed: #46a302;
+  --color-primary-heading: #7ae02e;
+  --color-primary-soft: #1f3b16;
+  --color-primary-soft-ink: #a5ed6e;
+  --color-ink-display: #f1f7fb;
+  --color-body: #dce8ef;
+  --color-body-strong: #f1f7fb;
+  --color-body-muted: #9cb2be;
+  --color-body-soft: #6f8896;
+  --color-macaw: #49c0f8;
+  --color-macaw-pressed: #1cb0f6;
+  --color-hairline: #2d434e;
+  --color-link: #6ec9ff;
+  --color-code-bg: #1b2b33;
+  --color-primary-hover: #66dd09;
 }
 
 *,
@@ -143,6 +194,12 @@ a {
   line-height: 1;
 }
 
+.nav-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+}
+
 .nav-links {
   display: flex;
   align-items: center;
@@ -164,7 +221,66 @@ a {
 
 .nav-links a:hover,
 .nav-links a[aria-current='page'] {
-  color: var(--color-primary-pressed);
+  color: var(--color-primary-heading);
+}
+
+/* Theme Toggle Button */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--color-hairline);
+  background-color: var(--color-canvas);
+  color: var(--color-body-strong);
+  box-shadow: 0 2px 0 var(--color-hairline);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 80ms ease, background-color 120ms ease, color 120ms ease, box-shadow 80ms ease;
+}
+
+.theme-toggle:hover {
+  background-color: var(--color-surface-subtle);
+  color: var(--color-ink-display);
+}
+
+.theme-toggle:active {
+  transform: translateY(2px);
+  box-shadow: 0 0 0 var(--color-hairline);
+}
+
+.theme-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.theme-icon--sun {
+  display: none;
+}
+
+.theme-icon--moon {
+  display: block;
+}
+
+:root[data-theme='dark'] .theme-icon--sun {
+  display: block;
+}
+
+:root[data-theme='dark'] .theme-icon--moon {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .theme-icon--sun {
+    display: block;
+  }
+
+  :root:not([data-theme='light']) .theme-icon--moon {
+    display: none;
+  }
 }
 
 /* Buttons — tactile gamepad lip from DESIGN.md */
@@ -201,7 +317,7 @@ a {
 }
 
 .btn-primary:hover {
-  background-color: #61e002;
+  background-color: var(--color-primary-hover);
 }
 
 .btn-primary:active {
@@ -227,7 +343,8 @@ a {
 
 @media (prefers-reduced-motion: reduce) {
   .btn,
-  .nav-links a {
+  .nav-links a,
+  .theme-toggle {
     transition: none;
   }
 }
@@ -314,7 +431,7 @@ a {
   padding: 8px 16px;
   border-radius: var(--radius-full);
   background-color: var(--color-primary-soft);
-  color: var(--color-primary-pressed);
+  color: var(--color-primary-soft-ink);
   font-size: 14px;
   font-weight: 700;
   letter-spacing: 0.4px;
@@ -395,7 +512,7 @@ a {
 .script-reading {
   font-size: 16px;
   font-weight: 700;
-  color: var(--color-primary-pressed);
+  color: var(--color-primary-heading);
 }
 
 .script-meaning {
@@ -563,7 +680,7 @@ a {
   font-size: 24px;
   font-weight: 700;
   line-height: 1.25;
-  color: var(--color-primary-pressed);
+  color: var(--color-primary-heading);
 }
 
 .prose p {
@@ -589,7 +706,7 @@ a {
 .prose code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;
-  background-color: var(--color-surface-subtle);
+  background-color: var(--color-code-bg);
   padding: 2px 6px;
   border-radius: 6px;
   border: 1px solid var(--color-hairline);
@@ -695,6 +812,10 @@ a {
   .nav-inner {
     flex-wrap: wrap;
     justify-content: center;
+  }
+
+  .nav-actions {
+    gap: var(--space-base);
   }
 
   .nav-links {
