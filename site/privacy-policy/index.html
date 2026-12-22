@@ -17,6 +17,7 @@
     />
     <link rel="stylesheet" href="../styles.css" />
     <script src="../theme.js"></script>
+    <script src="../nav.js" defer></script>
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to main content</a>
@@ -28,32 +29,81 @@
           <span class="brand-name">duovocab</span>
         </a>
         <div class="nav-actions">
-          <nav aria-label="Primary">
+          <nav class="desktop-nav" aria-label="Primary">
             <ul class="nav-links">
               <li><a href="../">Home</a></li>
               <li><a href="./" aria-current="page">Privacy</a></li>
               <li><a href="../terms-of-service/">Terms</a></li>
             </ul>
           </nav>
-          <button
-            class="theme-toggle"
-            type="button"
-            data-theme-toggle
-            aria-label="Switch to dark theme"
-            aria-pressed="false"
-            title="Switch to dark theme"
-          >
-            <svg class="theme-icon theme-icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
-            </svg>
-            <svg class="theme-icon theme-icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
-            </svg>
-          </button>
+          <div class="nav-controls">
+            <button
+              class="theme-toggle"
+              type="button"
+              data-theme-toggle
+              aria-label="Switch to dark theme"
+              aria-pressed="false"
+              title="Switch to dark theme"
+            >
+              <svg class="theme-icon theme-icon--moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z" />
+              </svg>
+              <svg class="theme-icon theme-icon--sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+              </svg>
+            </button>
+            <button
+              class="menu-toggle"
+              type="button"
+              data-menu-open
+              aria-label="Open navigation menu"
+              aria-expanded="false"
+              aria-controls="mobile-nav-drawer"
+            >
+              <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </header>
+
+    <div class="drawer-backdrop" data-nav-backdrop aria-hidden="true"></div>
+    <aside
+      id="mobile-nav-drawer"
+      class="nav-drawer"
+      data-nav-drawer
+      role="dialog"
+      aria-modal="true"
+      aria-label="Navigation menu"
+      aria-hidden="true"
+    >
+      <div class="drawer-header">
+        <span class="drawer-title">Menu</span>
+        <button class="drawer-close" type="button" data-menu-close aria-label="Close navigation menu">
+          <svg class="menu-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      </div>
+      <nav class="drawer-nav" aria-label="Mobile">
+        <ul class="drawer-links">
+          <li><a href="../">Home</a></li>
+          <li><a href="./" aria-current="page">Privacy Policy</a></li>
+          <li><a href="../terms-of-service/">Terms of Service</a></li>
+        </ul>
+        <hr class="drawer-divider" />
+        <ul class="drawer-links">
+          <li>
+            <a href="https://github.com/ricky-kiva/duovocab" target="_blank" rel="noopener noreferrer">
+              GitHub
+            </a>
+          </li>
+        </ul>
+      </nav>
+    </aside>
 
     <main id="main" class="prose-main">
       <div class="container">
