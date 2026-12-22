@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Duovocab — Export your Duolingo vocabulary</title>
+    <meta
+      name="description"
+      content="Export your learned Duolingo words to Anki, Google Sheets, CSV, XLSX, APKG, or TSV, with optional romanization for non-Roman scripts."
+    />
+    <link rel="icon" type="image/png" href="./assets/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container nav-inner">
+        <a class="brand-link" href="./" aria-current="page">
+          <img class="brand-logo" src="./assets/logo.png" alt="Duovocab logo" width="36" height="36" />
+          <span class="brand-name">duovocab</span>
+        </a>
+        <nav aria-label="Primary">
+          <ul class="nav-links">
+            <li><a href="./" aria-current="page">Home</a></li>
+            <li><a href="./privacy-policy/">Privacy</a></li>
+            <li><a href="./terms-of-service/">Terms</a></li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <img
+              class="hero-brand-mark"
+              src="./assets/logo.png"
+              alt="Duovocab"
+              width="80"
+              height="80"
+            />
+            <h1>Keep every word you learn.</h1>
+            <p class="hero-lead">
+              Duovocab is a browser extension that exports your learned Duolingo words to Anki,
+              Google Sheets, CSV, XLSX, APKG, or TSV — with optional romanization for non-Roman
+              scripts.
+            </p>
+            <div class="button-group">
+              <a class="btn btn-primary" href="#get-started">Get started</a>
+              <a
+                class="btn btn-secondary"
+                href="https://github.com/ricky-kiva/duovocab"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                View on GitHub
+              </a>
+            </div>
+          </div>
+
+          <div class="hero-visual">
+            <div class="screenshot-frame screenshot-frame--popup">
+              <img
+                src="./assets/home-tab.jpg"
+                alt="Duovocab browser extension home tab showing language selection, sync, and export buttons"
+                width="340"
+                height="620"
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <hr class="divider" />
+
+      <section class="format-strip" aria-label="Supported export and sync destinations">
+        <div class="container">
+          <ul class="format-list">
+            <li class="format-pill">Anki Decks</li>
+            <li class="format-pill">Google Sheets</li>
+            <li class="format-pill">CSV</li>
+            <li class="format-pill">XLSX</li>
+            <li class="format-pill">APKG</li>
+            <li class="format-pill">TSV</li>
+          </ul>
+        </div>
+      </section>
+
+      <hr class="divider" />
+
+      <section class="features">
+        <div class="container">
+          <div class="feature-band">
+            <div class="feature-copy">
+              <h2>Study smarter in Anki.</h2>
+              <p>
+                Send your learned words straight into Anki on desktop, organized into one deck per
+                language with both standard and reversed flashcards.
+              </p>
+              <p>
+                On Firefox for Android, export ready-to-import APKG files directly to your device.
+              </p>
+            </div>
+            <div class="feature-media">
+              <div class="screenshot-frame">
+                <img
+                  src="./assets/anki-deck-preview.jpg"
+                  alt="Preview of a Duovocab flashcard inside Anki showing the word, translation, and romanization"
+                  width="460"
+                  height="420"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-band feature-band--reverse">
+            <div class="feature-copy">
+              <h2>Organize in Google Sheets.</h2>
+              <p>
+                Keep every course in its own tab inside your own Google Drive. Duolingo words are
+                marked with a <code>duo</code> tag so your custom notes and manual words stay easy
+                to spot.
+              </p>
+              <p>
+                Add or remove tags in bulk, clean up incomplete rows with one click, and import
+                existing CSV, TSV, XLSX, or XLS word lists.
+              </p>
+            </div>
+            <div class="feature-media">
+              <div class="screenshot-frame">
+                <img
+                  src="./assets/google-sheet-preview.jpg"
+                  alt="Preview of Duovocab vocabulary rows organized inside a Google Sheet with word, translation, romanization, and tags columns"
+                  width="460"
+                  height="420"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-band">
+            <div class="feature-copy">
+              <h2>Only sync what is new.</h2>
+              <p>
+                Each sync picks up newly learned Duolingo words while keeping the custom tags and
+                edited romanization you maintain in Google Sheets.
+              </p>
+              <p>
+                Syncing, cleaning, and sign-in keep running in the background even if you close the
+                extension popup.
+              </p>
+            </div>
+            <div class="feature-media">
+              <div class="screenshot-frame screenshot-frame--popup">
+                <img
+                  src="./assets/sheets-tab.jpg"
+                  alt="Duovocab Sheets tab showing bulk tagging, sanitize, fill romanization, and import controls"
+                  width="340"
+                  height="620"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="feature-band feature-band--reverse">
+            <div class="feature-copy">
+              <h2>Readable romanization.</h2>
+              <p>
+                Non-Roman languages get automatic romanization whenever available, including an
+                optional simplified mode for Korean vowels. Turn romanization off anytime in
+                Settings.
+              </p>
+            </div>
+            <div class="feature-media">
+              <div class="script-examples" aria-label="Examples of automatic romanization">
+                <div class="script-row">
+                  <div>
+                    <span class="script-word" lang="ko">안녕하세요</span>
+                    <span class="script-meaning">Hello (Korean)</span>
+                  </div>
+                  <span class="script-reading">annyeonghaseyo</span>
+                </div>
+                <div class="script-row">
+                  <div>
+                    <span class="script-word" lang="ja">ありがとう</span>
+                    <span class="script-meaning">Thank you (Japanese)</span>
+                  </div>
+                  <span class="script-reading">arigatou</span>
+                </div>
+                <div class="script-row">
+                  <div>
+                    <span class="script-word" lang="zh">你好</span>
+                    <span class="script-meaning">Hello (Chinese)</span>
+                  </div>
+                  <span class="script-reading">nǐ hǎo</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <hr class="divider" />
+
+      <section id="get-started" class="steps-section">
+        <div class="container">
+          <div class="section-header">
+            <h2>How to get started</h2>
+            <p>Start exporting your Duolingo words in three quick steps.</p>
+          </div>
+          <ol class="steps-grid">
+            <li class="step-item">
+              <span class="step-number" aria-hidden="true">1</span>
+              <h3>Install Duovocab</h3>
+              <p>
+                Add Duovocab to Chrome or Firefox and make sure you are signed in to Duolingo in
+                your browser.
+              </p>
+            </li>
+            <li class="step-item">
+              <span class="step-number" aria-hidden="true">2</span>
+              <h3>Choose a course</h3>
+              <p>
+                Open the extension popup and pick any course from your Duolingo account. Connect
+                Google Sheets or Anki if you want automatic sync.
+              </p>
+            </li>
+            <li class="step-item">
+              <span class="step-number" aria-hidden="true">3</span>
+              <h3>Export or sync</h3>
+              <p>
+                Download CSV, XLSX, APKG, or TSV files right away, or sync new words into your
+                Google Sheet and Anki deck.
+              </p>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <section class="platforms-section" aria-labelledby="platforms-heading">
+        <div class="container">
+          <div class="section-header">
+            <h2 id="platforms-heading">Supported browsers</h2>
+            <p>Works across desktop and mobile browsers where you learn.</p>
+          </div>
+          <div class="platforms-grid">
+            <div class="platform-item">
+              <h3>Google Chrome (Desktop)</h3>
+              <p>Version 107 or newer. Full export, Google Sheets sync, and Anki desktop sync.</p>
+            </div>
+            <div class="platform-item">
+              <h3>Mozilla Firefox (Desktop)</h3>
+              <p>Version 140 or newer. Full export, Google Sheets sync, and Anki desktop sync.</p>
+            </div>
+            <div class="platform-item">
+              <h3>Mozilla Firefox (Android)</h3>
+              <p>Version 142 or newer. Full export including APKG files and Google Sheets sync.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="cta-section">
+        <div class="container">
+          <h2>Your vocabulary, always with you.</h2>
+          <p>
+            No account creation, no passwords stored, and no tracking. Your words stay in your
+            browser, your Google Drive, and your Anki decks.
+          </p>
+          <div class="button-group">
+            <a
+              class="btn btn-primary"
+              href="https://github.com/ricky-kiva/duovocab"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Get Duovocab on GitHub
+            </a>
+            <a class="btn btn-secondary" href="./privacy-policy/">Read privacy policy</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p class="footer-copy">&copy; 2026 Ricky Fadel M. Duovocab is not affiliated with Duolingo.</p>
+        <ul class="footer-links">
+          <li><a href="./privacy-policy/">Privacy Policy</a></li>
+          <li><a href="./terms-of-service/">Terms of Service</a></li>
+          <li>
+            <a href="https://github.com/ricky-kiva/duovocab" target="_blank" rel="noopener noreferrer">
+              GitHub
+            </a>
+          </li>
+        </ul>
+      </div>
+    </footer>
+  </body>
+</html>

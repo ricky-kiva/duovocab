@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — Duovocab</title>
+    <meta
+      name="description"
+      content="How Duovocab handles your Duolingo session, Google Sheets connection, Anki sync, local storage, and browser permissions."
+    />
+    <link rel="icon" type="image/png" href="../assets/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="../styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container nav-inner">
+        <a class="brand-link" href="../">
+          <img class="brand-logo" src="../assets/logo.png" alt="Duovocab logo" width="36" height="36" />
+          <span class="brand-name">duovocab</span>
+        </a>
+        <nav aria-label="Primary">
+          <ul class="nav-links">
+            <li><a href="../">Home</a></li>
+            <li><a href="./" aria-current="page">Privacy</a></li>
+            <li><a href="../terms-of-service/">Terms</a></li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="prose-main">
+      <div class="container">
+        <article class="prose">
+          <h1>Privacy Policy</h1>
+          <p class="prose-meta">Last updated: December 22, 2026</p>
+
+          <p>
+            Duovocab is designed to keep your data under your control. It does not run its own
+            servers, does not collect personal information for the developer, and does not include
+            analytics or advertising.
+          </p>
+
+          <h2>Data we collect</h2>
+          <p>
+            <strong>None.</strong> All vocabulary extraction, romanization, spreadsheet editing,
+            and file exports happen directly in your browser and between your browser and the
+            services you choose to connect.
+          </p>
+
+          <h2>Duolingo account access</h2>
+          <ul>
+            <li>
+              Duovocab uses your browser's existing Duolingo sign-in session (the
+              <code>jwt_token</code> cookie on <code>duolingo.com</code>) to read your enrolled
+              courses and learned words.
+            </li>
+            <li>Duovocab never asks for, reads, or stores your Duolingo password.</li>
+            <li>
+              If you export or sync a course that is not currently active on Duolingo, Duovocab
+              temporarily switches your active course to fetch its words and restores your previous
+              course afterward.
+            </li>
+          </ul>
+
+          <h2>Google Sheets and Google Drive (optional)</h2>
+          <ul>
+            <li>
+              If you connect Google Sheets, Duovocab signs in using Google OAuth with the
+              <code>drive.file</code> and <code>spreadsheets</code> permissions.
+            </li>
+            <li>
+              Duovocab creates and updates a <code>Duovocab</code> folder and spreadsheet in your
+              own Google Drive, storing one tab per course.
+            </li>
+            <li>
+              Your Google access token is stored locally in your browser's extension storage and is
+              sent only to Google's APIs.
+            </li>
+            <li>
+              You can disconnect Google Sheets anytime in Settings, or revoke Duovocab's access in
+              your Google Account security settings.
+            </li>
+          </ul>
+
+          <h2>Anki desktop sync (optional)</h2>
+          <p>
+            When you connect Anki, Duovocab communicates directly with AnkiConnect on your own
+            computer at <code>http://127.0.0.1:8765</code> to create decks and update flashcards.
+            This connection stays local to your device.
+          </p>
+
+          <h2>Local browser storage</h2>
+          <p>
+            Duovocab stores the following data locally in your browser using extension storage:
+          </p>
+          <ul>
+            <li>Your preferences (romanization options, deck title, and export settings).</li>
+            <li>Connection status, spreadsheet ID/URL, and Google access token when connected.</li>
+            <li>
+              Sync tracking data (known word keys, content hashes, and Anki note IDs) so future
+              syncs only send new or changed words.
+            </li>
+          </ul>
+          <p>
+            Disconnecting services or uninstalling the extension removes these local settings from
+            your browser.
+          </p>
+
+          <h2>File exports and imports</h2>
+          <p>
+            Exporting CSV, XLSX, APKG, or TSV files and importing spreadsheets (CSV, TSV, XLSX,
+            XLS) are processed locally inside your browser.
+          </p>
+
+          <h2>Browser permissions</h2>
+          <ul>
+            <li><strong>Storage:</strong> Saves your settings and sync state locally.</li>
+            <li><strong>Identity &amp; Tabs:</strong> Completes Google OAuth sign-in when you connect Google Sheets.</li>
+            <li><strong>Cookies &amp; Duolingo access:</strong> Reads your active Duolingo session to fetch your courses and learned words.</li>
+            <li><strong>Request header access:</strong> Allows Duolingo requests made in the background to include the required <code>duolingo.com</code> origin headers.</li>
+            <li><strong>Google &amp; local Anki access:</strong> Connects to Google Drive/Sheets APIs and local AnkiConnect when enabled.</li>
+          </ul>
+
+          <h2>Third-party policies</h2>
+          <p>
+            Your use of Duolingo and Google Sheets is also governed by the
+            <a href="https://www.duolingo.com/privacy" target="_blank" rel="noopener noreferrer">Duolingo Privacy Policy</a>
+            and the
+            <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Google Privacy Policy</a>.
+          </p>
+
+          <h2>Changes and contact</h2>
+          <p>
+            This policy may be updated when Duovocab's features or permissions change. The date at
+            the top reflects the latest revision. For questions, please open an issue on
+            <a href="https://github.com/ricky-kiva/duovocab/issues" target="_blank" rel="noopener noreferrer">GitHub</a>.
+          </p>
+        </article>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p class="footer-copy">&copy; 2026 Ricky Fadel M. Duovocab is not affiliated with Duolingo.</p>
+        <ul class="footer-links">
+          <li><a href="./">Privacy Policy</a></li>
+          <li><a href="../terms-of-service/">Terms of Service</a></li>
+          <li>
+            <a href="https://github.com/ricky-kiva/duovocab" target="_blank" rel="noopener noreferrer">
+              GitHub
+            </a>
+          </li>
+        </ul>
+      </div>
+    </footer>
+  </body>
+</html>
